@@ -5,6 +5,8 @@
  */
 final class ArticleSummaryApiClient
 {
+  private const USER_AGENT = 'FreshRSS-ArticleSummary/0.5.2';
+
   /**
    * Build an HTTP request for one of the supported provider APIs.
    *
@@ -27,7 +29,10 @@ final class ArticleSummaryApiClient
       throw new InvalidArgumentException('Enter an API key before sending a request.');
     }
 
-    $headers = ['Content-Type: application/json'];
+    $headers = [
+      'Content-Type: application/json',
+      'User-Agent: ' . self::USER_AGENT,
+    ];
     $query = [];
     if ($provider === 'ollama') {
       $url = $baseUrl . '/api/generate';

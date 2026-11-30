@@ -20,6 +20,7 @@ final class ArticleSummaryApiClientTest extends TestCase
 
         $this->assertSame('https://api.example.test/v1/chat/completions', $request['url']);
         $this->assertContains('Authorization: Bearer secret-token', $request['headers']);
+        $this->assertContains('User-Agent: FreshRSS-ArticleSummary/0.5.2', $request['headers']);
         $this->assertStringNotContainsString('secret-token', $request['body']);
         $this->assertStringContainsString('"stream":true', $request['body']);
     }

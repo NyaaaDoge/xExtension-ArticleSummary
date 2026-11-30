@@ -59,6 +59,7 @@ function loadScript() {
       error() {},
     },
     __duringFetch: null,
+    __documentListeners: {},
     context: { csrf: 'csrf-token' },
     marked: {
       parse(text) {
@@ -93,7 +94,9 @@ function loadScript() {
     },
     document: {
       readyState: 'loading',
-      addEventListener() {},
+      addEventListener(name, callback) {
+        context.__documentListeners[name] = callback;
+      },
       getElementById() {
         return {
           addEventListener() {},
@@ -132,5 +135,62 @@ test('summary click resolves the outer summary wrapper when button is inside hea
 
   assert.equal(sawLoadingBeforeBackendResponse, true);
   assert.equal(content.innerHTML, '<p>Summary</p>');
+  assert.equal(button.disabled, false);
+});
+
+test('connection test remains available when the summary root is absent', async () => {
+  const context = loadScript();
+  const listeners = {};
+  const status = { textContent: '', dataset: {} };
+  const form = {};
+  const button = {
+    dataset: {
+      testUrl: '/test-connection',
+      runningText: 'Testing…',
+      successText: 'Connection successful.',
+    },
+    disabled: false,
+    textContent: 'Test connection',
+    addEventListener(name, callback) {
+      listeners[name] = callback;
+    },
+    closest(selector) {
+      assert.equal(selector, 'form');
+      return form;
+    },
+  };
+  let request;
+
+  context.document.getElementById = (id) => {
+    if (id === 'global') return null;
+    if (id === 'oai-test-connection') return button;
+    if (id === 'oai-test-connection-status') return status;
+    return null;
+  };
+  context.FormData = class {
+    forEach(callback) {
+      callback('csrf-token', '_csrf');
+      callback('https://api.example.test', 'oai_url');
+    }
+  };
+  context.fetch = async (url, options) => {
+    request = { url, options };
+    return {
+      ok: true,
+      async json() {
+        return { success: true, message: 'Connection successful.' };
+      },
+    };
+  };
+
+  context.__documentListeners.DOMContentLoaded();
+  assert.equal(typeof listeners.click, 'function');
+  await listeners.click();
+
+  assert.equal(request.url, '/test-connection');
+  assert.match(request.options.body, /_csrf=csrf-token/);
+  assert.match(request.options.body, /oai_url=https%3A%2F%2Fapi.example.test/);
+  assert.equal(status.textContent, 'Connection successful.');
+  assert.equal(status.dataset.state, 'success');
   assert.equal(button.disabled, false);
 });

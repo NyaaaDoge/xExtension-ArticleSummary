@@ -20,7 +20,10 @@ if (document.readyState && document.readyState !== 'loading') {
  * 为总结按钮配置事件监听器
  */
 function configureSummarizeButtons() {
-  document.getElementById('global').addEventListener('click', function (e) {
+  const globalElement = document.getElementById('global');
+  if (!globalElement) return;
+
+  globalElement.addEventListener('click', function (e) {
     for (var target = e.target; target && target != this; target = target.parentNode) {
       // Handle summarize button click
       // 处理总结按钮点击
