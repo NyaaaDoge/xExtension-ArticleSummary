@@ -31,6 +31,7 @@ To configure the extension, follow these steps:
 2. **API Key**: Provide your API key for authentication.
 3. **Model Name**: Specify the model name you wish to use for summarization (e.g., `gpt-3.5-turbo`).
 4. **Prompt**: Add a prompt that will be included before the article content when sending the request to the API.
+5. **Reading speed**: Set the estimated reading speed in visible characters per minute. The default is 400.
 
 ## Usage
 

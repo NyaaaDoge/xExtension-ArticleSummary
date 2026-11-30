@@ -41,12 +41,41 @@ class TestArticleSummaryEntry extends \FreshRSS_Entry
     }
 }
 
+class TestArticleSummaryUserConf
+{
+    public array $attributes = [];
+    public int $saveCount = 0;
+
+    public function __get(string $name): mixed
+    {
+        return $this->attributes[$name] ?? null;
+    }
+
+    public function __set(string $name, mixed $value): void
+    {
+        $this->attributes[$name] = $value;
+    }
+
+    public function save(): void
+    {
+        $this->saveCount++;
+    }
+}
+
 /**
  * Test class for ArticleSummaryExtension
  * ArticleSummaryExtension 测试类
  */
 class ArticleSummaryExtensionTest extends TestCase
 {
+    protected function setUp(): void
+    {
+        parent::setUp();
+        \FreshRSS_Context::$user_conf = null;
+        \Minz_Request::$params = [];
+        \Minz_Request::$post = false;
+    }
+
     /**
      * Test that the extension class exists
      * 测试扩展类是否存在
@@ -138,6 +167,57 @@ class ArticleSummaryExtensionTest extends TestCase
         $result = $extension->addSummaryButton($entry);
 
         $this->assertStringContainsString('全文约 401 字 · 阅读约 2 分钟', $result->content());
+    }
+
+    public function testReadingTimeUsesConfiguredCharacterSpeed(): void
+    {
+        $userConf = new TestArticleSummaryUserConf();
+        $userConf->oai_reading_speed = 800;
+        \FreshRSS_Context::$user_conf = $userConf;
+        $extension = new \ArticleSummaryExtension();
+        $entry = new TestArticleSummaryEntry('entry-401', '<p>' . str_repeat('字', 401) . '</p>');
+
+        $result = $extension->addSummaryButton($entry);
+
+        $this->assertStringContainsString('阅读约 1 分钟', $result->content());
+    }
+
+    public function testInvalidConfiguredCharacterSpeedFallsBackToDefault(): void
+    {
+        $userConf = new TestArticleSummaryUserConf();
+        $userConf->oai_reading_speed = 0;
+        \FreshRSS_Context::$user_conf = $userConf;
+        $extension = new \ArticleSummaryExtension();
+        $entry = new TestArticleSummaryEntry('entry-401', '<p>' . str_repeat('字', 401) . '</p>');
+
+        $result = $extension->addSummaryButton($entry);
+
+        $this->assertStringContainsString('阅读约 2 分钟', $result->content());
+    }
+
+    public function testConfigureActionSavesPositiveReadingSpeed(): void
+    {
+        $userConf = new TestArticleSummaryUserConf();
+        \FreshRSS_Context::$user_conf = $userConf;
+        \Minz_Request::$post = true;
+        \Minz_Request::$params = ['oai_reading_speed' => '800'];
+
+        (new \ArticleSummaryExtension())->handleConfigureAction();
+
+        $this->assertSame(800, $userConf->oai_reading_speed);
+        $this->assertSame(1, $userConf->saveCount);
+    }
+
+    public function testConfigureActionDefaultsInvalidReadingSpeed(): void
+    {
+        $userConf = new TestArticleSummaryUserConf();
+        \FreshRSS_Context::$user_conf = $userConf;
+        \Minz_Request::$post = true;
+        \Minz_Request::$params = ['oai_reading_speed' => '0'];
+
+        (new \ArticleSummaryExtension())->handleConfigureAction();
+
+        $this->assertSame(400, $userConf->oai_reading_speed);
     }
 
     public function testAddSummaryButtonDoesNotDoubleEscapeRequestUrl(): void

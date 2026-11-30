@@ -7,6 +7,8 @@ return array(
         'model_name' => 'Model Name',
         'prompt' => 'Prompt (add before content)',
         'default_prompt' => 'Please summarize the following article in English. Keep it concise but informative, highlighting the key points and main ideas.',
+        'reading_speed' => 'Reading speed (characters per minute)',
+        'reading_speed_help' => 'Used to estimate article reading time. Default: 400 characters per minute.',
         'save' => 'Save',
         'openai' => 'OpenAI',
         'ollama' => 'Ollama',

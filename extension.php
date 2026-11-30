@@ -5,6 +5,8 @@
  */
 final class ArticleSummaryExtension extends Minz_Extension
 {
+  public const READING_SPEED_DEFAULT = 400;
+
   /**
    * Content Security Policy settings
    * 内容安全策略设置
@@ -137,9 +139,21 @@ final class ArticleSummaryExtension extends Minz_Extension
     return sprintf($this->metaTemplate('ArticleSummary.meta.word_count', '全文约 %s 字'), number_format($wordCount));
   }
 
+  private function readingSpeed(): int
+  {
+    $readingSpeed = filter_var(
+      FreshRSS_Context::$user_conf->oai_reading_speed ?? null,
+      FILTER_VALIDATE_INT
+    );
+    if (!is_int($readingSpeed) || $readingSpeed < 1) {
+      return self::READING_SPEED_DEFAULT;
+    }
+    return $readingSpeed;
+  }
+
   private function formatReadingTime(int $wordCount): string
   {
-    $minutes = max(1, (int)ceil($wordCount / 400));
+    $minutes = max(1, (int)ceil($wordCount / $this->readingSpeed()));
     return sprintf($this->metaTemplate('ArticleSummary.meta.reading_time', '阅读约 %s 分钟'), $minutes);
   }
 
@@ -172,6 +186,11 @@ final class ArticleSummaryExtension extends Minz_Extension
         $oai_prompt = null;
       }
 
+      $oai_reading_speed = filter_var(Minz_Request::param('oai_reading_speed', ''), FILTER_VALIDATE_INT);
+      if (!is_int($oai_reading_speed) || $oai_reading_speed < 1) {
+        $oai_reading_speed = self::READING_SPEED_DEFAULT;
+      }
+
       // Set the configuration values
       // 设置配置值
       FreshRSS_Context::$user_conf->oai_url = $oai_url;
@@ -179,6 +198,7 @@ final class ArticleSummaryExtension extends Minz_Extension
       FreshRSS_Context::$user_conf->oai_model = $oai_model;
       FreshRSS_Context::$user_conf->oai_prompt = $oai_prompt;
       FreshRSS_Context::$user_conf->oai_provider = $oai_provider;
+      FreshRSS_Context::$user_conf->oai_reading_speed = $oai_reading_speed;
 
       // Save the configuration
       // 保存配置

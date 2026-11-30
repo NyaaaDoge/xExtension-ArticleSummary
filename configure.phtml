@@ -4,6 +4,13 @@ $oai_key = FreshRSS_Context::$user_conf->oai_key;
 $oai_model = FreshRSS_Context::$user_conf->oai_model;
 $oai_prompt = FreshRSS_Context::$user_conf->oai_prompt;
 $oai_provider = FreshRSS_Context::$user_conf->oai_provider ?: 'openai'; // Default to OpenAI
+$oai_reading_speed = filter_var(
+  FreshRSS_Context::$user_conf->oai_reading_speed ?? null,
+  FILTER_VALIDATE_INT
+);
+if (!is_int($oai_reading_speed) || $oai_reading_speed < 1) {
+  $oai_reading_speed = ArticleSummaryExtension::READING_SPEED_DEFAULT;
+}
 ?>
 <form action="<?php echo _url('extension', 'configure', 'e', urlencode($this->getName())); ?>" method="post">
   <input type="hidden" name="_csrf" value="<?php echo FreshRSS_Auth::csrfToken(); ?>" />
@@ -27,6 +34,10 @@ $oai_provider = FreshRSS_Context::$user_conf->oai_provider ?: 'openai'; // Defau
     <label for="oai_prompt"><?php echo _t('ArticleSummary.config.prompt'); ?></label>
     <textarea name="oai_prompt" id="oai_prompt"
       placeholder="<?php echo _t('ArticleSummary.config.default_prompt'); ?>"><?php echo $oai_prompt; ?></textarea>
+    <label for="oai_reading_speed"><?php echo _t('ArticleSummary.config.reading_speed'); ?></label>
+    <input type="number" name="oai_reading_speed" id="oai_reading_speed"
+      min="1" step="1" value="<?php echo (int) $oai_reading_speed; ?>">
+    <p><?php echo _t('ArticleSummary.config.reading_speed_help'); ?></p>
   </div>
   <hr />
   <button type="submit"><?php echo _t('ArticleSummary.config.save'); ?></button>

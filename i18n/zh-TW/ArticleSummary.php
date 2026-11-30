@@ -7,6 +7,8 @@ return array(
         'model_name' => '模型名稱',
         'prompt' => '提示詞 (添加到內容前)',
         'default_prompt' => '請用中文繁體總結以下文章。保持簡潔但資訊豐富，突出關鍵點和主要思想。',
+        'reading_speed' => '閱讀速度（字元/分鐘）',
+        'reading_speed_help' => '用於估算文章閱讀時間。預設：400 字元/分鐘。',
         'save' => '儲存',
         'openai' => 'OpenAI',
         'ollama' => 'Ollama',

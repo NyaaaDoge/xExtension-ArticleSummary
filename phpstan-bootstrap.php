@@ -89,12 +89,15 @@ if (!class_exists('Minz_ActionController')) {
 
 if (!class_exists('Minz_Request')) {
     class Minz_Request {
+        public static array $params = [];
+        public static bool $post = false;
+
         public static function param(string $name, $default = null) {
-            return $default;
+            return self::$params[$name] ?? $default;
         }
         
         public static function isPost(): bool {
-            return false;
+            return self::$post;
         }
     }
 }
