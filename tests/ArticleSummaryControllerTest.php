@@ -58,13 +58,45 @@ class ArticleSummaryControllerTest extends TestCase
         $this->assertTrue(method_exists('FreshExtension_ArticleSummary_Controller', 'summarizeAction'));
     }
 
-    /**
-     * Test that the isEmpty method exists
-     * 测试 isEmpty 方法是否存在
-     */
-    public function testIsEmptyMethodExists(): void
+    public function testTestConnectionActionMethodExists(): void
     {
-        $this->assertTrue(method_exists('FreshExtension_ArticleSummary_Controller', 'isEmpty'));
+        $this->assertTrue(method_exists('FreshExtension_ArticleSummary_Controller', 'testConnectionAction'));
+    }
+
+    public function testConnectionConfigurationKeepsStoredSecretsWhenFieldsAreBlank(): void
+    {
+        \FreshRSS_Context::$user_conf = (object) [
+            'oai_provider' => 'openai',
+            'oai_url' => 'https://api.example.test',
+            'oai_key' => 'stored-api-key',
+            'oai_model' => 'summary-model',
+            'oai_prompt' => 'Summarize this.',
+            'oai_proxy_type' => 'socks5h',
+            'oai_proxy_host' => 'proxy.example.test',
+            'oai_proxy_port' => '1080',
+            'oai_proxy_username' => 'proxy-user',
+            'oai_proxy_password' => 'stored-proxy-password',
+        ];
+        \Minz_Request::$params = [
+            'oai_provider' => 'openai',
+            'oai_url' => 'https://new-api.example.test',
+            'oai_key' => '',
+            'oai_model' => 'new-model',
+            'oai_proxy_type' => 'socks5h',
+            'oai_proxy_host' => 'new-proxy.example.test',
+            'oai_proxy_port' => '1081',
+            'oai_proxy_username' => 'new-proxy-user',
+            'oai_proxy_password' => '',
+        ];
+
+        $controller = new \FreshExtension_ArticleSummary_Controller();
+        $method = new \ReflectionMethod($controller, 'configurationFromRequest');
+        $config = $method->invoke($controller);
+
+        $this->assertSame('stored-api-key', $config['api_key']);
+        $this->assertSame('stored-proxy-password', $config['proxy_password']);
+        $this->assertSame('https://new-api.example.test', $config['url']);
+        $this->assertSame('new-proxy.example.test', $config['proxy_host']);
     }
 
     /**

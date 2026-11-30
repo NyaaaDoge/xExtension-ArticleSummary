@@ -102,6 +102,14 @@ if (!class_exists('Minz_Request')) {
     }
 }
 
+if (!class_exists('FreshRSS_Auth')) {
+    class FreshRSS_Auth {
+        public static function csrfToken(): string {
+            return '';
+        }
+    }
+}
+
 if (!class_exists('Minz_Url')) {
     class Minz_Url {
         public static string $displayUrl = '';

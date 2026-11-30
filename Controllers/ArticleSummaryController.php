@@ -1,5 +1,7 @@
 <?php
 
+require_once __DIR__ . '/../lib/ArticleSummaryApiClient.php';
+
 /**
  * Article Summary Controller
  * 文章总结控制器
@@ -10,153 +12,183 @@ final class FreshExtension_ArticleSummary_Controller extends Minz_ActionControll
    * 处理总结动作
    */
   public function summarizeAction(): void {
-    // Start output buffering to prevent output before header() call
-    // This is essential for JSON API responses because header() must be called before any output
-    // $this->view->_layout(false) may trigger some output, causing "headers already sent" error
-    // 开启输出缓冲区，防止在调用 header() 之前有输出
-    // 这对于 JSON API 响应是必要的，因为 header() 必须在任何输出之前调用
-    // $this->view->_layout(false) 可能会触发某些输出，导致 headers already sent 错误
-    ob_start();
-    
-    $this->view->_layout(false);
-    header('Content-Type: application/json');
-
-    // Get configuration values from user settings
-    // 从用户设置中获取配置值
-    $oai_url = FreshRSS_Context::$user_conf->oai_url;
-    $oai_key = FreshRSS_Context::$user_conf->oai_key;
-    $oai_model = FreshRSS_Context::$user_conf->oai_model;
-    $oai_prompt = FreshRSS_Context::$user_conf->oai_prompt;
-    $oai_provider = FreshRSS_Context::$user_conf->oai_provider;
-
-    // Check if all required configurations are provided
-    // 检查是否提供了所有必要的配置
-    if (
-      $this->isEmpty($oai_url)
-      || ($this->isEmpty($oai_key) && $oai_provider !== 'ollama')
-      || $this->isEmpty($oai_model)
-      || $this->isEmpty($oai_prompt)
-    ) {
-      echo json_encode(array(
-        'response' => array(
-          'data' => 'missing config',
-          'error' => 'configuration'
-        ),
-        'status' => 200
-      ));
+    $this->discardLayoutOutput();
+    if (!Minz_Request::isPost()) {
+      $this->sendJsonError('POST is required.', 405);
+      return;
+    }
+    if (!$this->hasValidCsrfToken()) {
+      $this->sendJsonError('The request token is invalid. Reload FreshRSS and try again.', 403);
+      return;
+    }
+    $config = $this->storedConfiguration();
+    $systemPrompt = (string) ($config['prompt'] ?? '');
+    if (trim((string) ($config['url'] ?? '')) === '' || trim((string) ($config['model'] ?? '')) === '' || trim($systemPrompt) === '') {
+      $this->sendJsonError('Complete the API URL, model, and prompt in the extension settings.', 400);
+      return;
+    }
+    if (($config['provider'] ?? 'openai') !== 'ollama' && trim((string) ($config['api_key'] ?? '')) === '') {
+      $this->sendJsonError('Enter an API key in the extension settings.', 400);
       return;
     }
 
-    // Get article ID from request and fetch the article
-    // 从请求中获取文章ID并获取文章
-    $entry_id = Minz_Request::param('id');
-    $entry_dao = FreshRSS_Factory::createEntryDao();
-    $entry = $entry_dao->searchById($entry_id);
-
+    $entryId = Minz_Request::param('id');
+    if (!is_string($entryId) && !is_int($entryId)) {
+      $this->sendJsonError('Article not found.', 404);
+      return;
+    }
+    $entryDao = FreshRSS_Factory::createEntryDao();
+    $entry = $entryDao === null ? null : $entryDao->searchById((string) $entryId);
     if ($entry === null) {
-      echo json_encode(array('status' => 404));
+      $this->sendJsonError('Article not found.', 404);
       return;
     }
 
-    $title = $entry->title(); // Get article title
-    $author = $entry->author(); // Get article author
-    $content = $entry->content(); // Get article content
+    $userPrompt = 'Title: ' . $entry->title() . "\nAuthor: " . $entry->author()
+      . "\n\nContent: " . $this->htmlToMarkdown($entry->content());
+    try {
+      ArticleSummaryApiClient::buildRequest($config, $systemPrompt, $userPrompt, true);
+      ArticleSummaryApiClient::proxyOptions($config);
+    } catch (InvalidArgumentException | RuntimeException $error) {
+      $this->sendJsonError($error->getMessage(), 400);
+      return;
+    }
 
-    // Process API URL - add version if missing (only for OpenAI)
-    // 处理API URL - 如果缺少版本则添加（仅针对OpenAI）
-    $oai_url = rtrim($oai_url, '/'); // Remove trailing slash
-    if (!preg_match('/\/v\d+(beta)?\/?$/', $oai_url)) {
-      if ($oai_provider === "gemini") {
-        $oai_url .= '/v1beta'; // Gemini heavily relies on v1beta for features like systemInstruction
-      } elseif ($oai_provider !== "ollama") {
-        $oai_url .= '/v1'; // Default to /v1 for OpenAI compatible APIs
+    if (!function_exists('curl_init')) {
+      $this->sendJsonError('PHP cURL is required for server-side API requests.', 500);
+      return;
+    }
+
+    $this->startEventStream();
+    $result = (new ArticleSummaryApiClient())->streamSummary(
+      $config,
+      $systemPrompt,
+      $userPrompt,
+      function (string $text): void {
+        $this->writeStreamEvent(['text' => $text]);
       }
-    }
-    
-    // Prepare OpenAI API response
-    // 准备OpenAI API响应
-    $successResponse = array(
-      'response' => array(
-        'data' => array(
-          "oai_url" => $oai_url . '/chat/completions',
-          "oai_key" => $oai_key,
-          "model" => $oai_model,
-          "messages" => [
-            [
-              "role" => "system",
-              "content" => $oai_prompt
-            ],
-            [
-              "role" => "user",
-              "content" => "Title: " . $title . "\nAuthor: " . $author . "\n\nContent: " . $this->htmlToMarkdown($content),
-            ]
-          ],
-          "max_tokens" => 2048, // You can adjust the length of the summary as needed
-          "temperature" => 0.7, // You can adjust the randomness/temperature of the generated text as needed
-          "n" => 1, // Generate summary
-          "stream" => true
-        ),
-        'provider' => 'openai',
-        'error' => null
-      ),
-      'status' => 200
     );
-
-    // Prepare Ollama API response if selected
-    // 如果选择了Ollama API，则准备Ollama API响应
-    if ($oai_provider === "ollama") {
-      $successResponse = array(
-        'response' => array(
-          'data' => array(
-            "oai_url" => rtrim($oai_url, '/') . '/api/generate',
-            "oai_key" => $oai_key,
-            "model" => $oai_model,
-            "system" => $oai_prompt,
-            "prompt" =>  "Title: " . $title . "\nAuthor: " . $author . "\n\nContent: " . $this->htmlToMarkdown($content),
-            "stream" => true,
-          ),
-          'provider' => 'ollama',
-          'error' => null
-        ),
-        'status' => 200
-      );
+    if (!$result['success']) {
+      $this->writeStreamEvent(['error' => $result['message'] ?? 'The API request failed.']);
     }
-
-    // Prepare Gemini API response if selected
-    // 如果选择了Gemini API，则准备Gemini API响应
-    if ($oai_provider === "gemini") {
-      $oai_url = rtrim($oai_url, '/');
-      $successResponse = array(
-        'response' => array(
-          'data' => array(
-            "oai_url" => $oai_url . '/models/' . $oai_model . ':streamGenerateContent',
-            "oai_key" => $oai_key,
-            "model" => $oai_model,
-            "systemInstruction" => $oai_prompt,
-            "prompt" => "Title: " . $title . "\nAuthor: " . $author . "\n\nContent: " . $this->htmlToMarkdown($content),
-          ),
-          'provider' => 'gemini',
-          'error' => null
-        ),
-        'status' => 200
-      );
-    }
-
-    // Send response
-    // 发送响应
-    echo json_encode($successResponse);
-    return;
+    $this->writeStreamEvent('[DONE]');
   }
 
-  /**
-   * Check if a value is empty
-   * 检查值是否为空
-   * 
-   * @param mixed $item The value to check
-   * @return bool True if the value is null, false otherwise
-   */
-  private function isEmpty(mixed $item): bool {
-    return $item === null;
+  /** Test a provider connection using the current settings form without saving them. */
+  public function testConnectionAction(): void
+  {
+    $this->discardLayoutOutput();
+    if (!Minz_Request::isPost()) {
+      $this->sendJsonError('POST is required.', 405);
+      return;
+    }
+    if (!$this->hasValidCsrfToken()) {
+      $this->sendJsonError('The request token is invalid. Reload FreshRSS and try again.', 403);
+      return;
+    }
+    $config = $this->configurationFromRequest();
+    $result = (new ArticleSummaryApiClient())->testConnection($config);
+    $status = $result['success'] ? 200 : 400;
+    $this->sendJson($result, $status);
+  }
+
+  private function storedConfiguration(): array
+  {
+    $userConfig = FreshRSS_Context::$user_conf;
+    return [
+      'provider' => (string) ($userConfig->oai_provider ?: 'openai'),
+      'url' => (string) ($userConfig->oai_url ?? ''),
+      'api_key' => (string) ($userConfig->oai_key ?? ''),
+      'model' => (string) ($userConfig->oai_model ?? ''),
+      'prompt' => (string) ($userConfig->oai_prompt ?? ''),
+      'proxy_type' => (string) ($userConfig->oai_proxy_type ?: 'direct'),
+      'proxy_host' => (string) ($userConfig->oai_proxy_host ?? ''),
+      'proxy_port' => (string) ($userConfig->oai_proxy_port ?? ''),
+      'proxy_username' => (string) ($userConfig->oai_proxy_username ?? ''),
+      'proxy_password' => (string) ($userConfig->oai_proxy_password ?? ''),
+    ];
+  }
+
+  private function configurationFromRequest(): array
+  {
+    $config = $this->storedConfiguration();
+    foreach (['provider', 'url', 'model', 'proxy_type', 'proxy_host', 'proxy_port', 'proxy_username'] as $name) {
+      $value = $this->requestString('oai_' . $name, null);
+      if ($value !== null) {
+        $config[$name] = trim($value);
+      }
+    }
+    $apiKey = trim($this->requestString('oai_key', ''));
+    if ($apiKey !== '') {
+      $config['api_key'] = $apiKey;
+    }
+    $proxyPassword = $this->requestString('oai_proxy_password', '');
+    if ($proxyPassword !== '') {
+      $config['proxy_password'] = $proxyPassword;
+    }
+    return $config;
+  }
+
+  private function requestString(string $name, ?string $default): ?string
+  {
+    $value = Minz_Request::param($name, $default);
+    if (is_string($value) || is_numeric($value)) {
+      return (string) $value;
+    }
+    return $default;
+  }
+
+  private function hasValidCsrfToken(): bool
+  {
+    $provided = $this->requestString('_csrf', '');
+    $expected = (string) FreshRSS_Auth::csrfToken();
+    return $expected !== '' && $provided !== null && hash_equals($expected, $provided);
+  }
+
+  private function discardLayoutOutput(): void
+  {
+    ob_start();
+    $this->view->_layout(false);
+    ob_end_clean();
+  }
+
+  private function sendJsonError(string $message, int $status): void
+  {
+    $this->sendJson(['success' => false, 'message' => $message], $status);
+  }
+
+  private function sendJson(array $response, int $status): void
+  {
+    http_response_code($status);
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode($response, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+  }
+
+  private function startEventStream(): void
+  {
+    while (ob_get_level() > 0) {
+      ob_end_clean();
+    }
+    @ini_set('zlib.output_compression', '0');
+    @set_time_limit(610);
+    http_response_code(200);
+    header('Content-Type: text/event-stream; charset=utf-8');
+    header('Cache-Control: no-cache, no-transform');
+    header('X-Accel-Buffering: no');
+    echo ": connected\n\n";
+    flush();
+  }
+
+  private function writeStreamEvent(array|string $event): void
+  {
+    $data = is_string($event)
+      ? $event
+      : json_encode($event, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+    echo 'data: ' . $data . "\n\n";
+    if (ob_get_level() > 0) {
+      @ob_flush();
+    }
+    flush();
   }
 
   /**

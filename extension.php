@@ -45,7 +45,6 @@ final class ArticleSummaryExtension extends Minz_Extension
     // Append static resources
     // 附加静态资源
     Minz_View::appendStyle($this->getFileUrl('style.css', 'css'));
-    Minz_View::appendScript($this->getFileUrl('axios.js', 'js'));
     Minz_View::appendScript($this->getFileUrl('marked.js', 'js'));
     Minz_View::appendScript($this->getFileUrl('script.js', 'js'));
   }
@@ -175,10 +174,21 @@ final class ArticleSummaryExtension extends Minz_Extension
       // Get form inputs
       // 获取表单输入
       $oai_url = Minz_Request::param('oai_url', '');
-      $oai_key = Minz_Request::param('oai_key', '');
+      $oai_key = trim((string) Minz_Request::param('oai_key', ''));
       $oai_model = Minz_Request::param('oai_model', '');
       $oai_prompt = Minz_Request::param('oai_prompt', '');
       $oai_provider = Minz_Request::param('oai_provider', '');
+      if (!in_array($oai_provider, ['openai', 'ollama', 'gemini'], true)) {
+        $oai_provider = 'openai';
+      }
+      $oai_proxy_type = (string) Minz_Request::param('oai_proxy_type', 'direct');
+      if (!in_array($oai_proxy_type, ['direct', 'http', 'https', 'socks5', 'socks5h'], true)) {
+        $oai_proxy_type = 'direct';
+      }
+      $oai_proxy_host = trim((string) Minz_Request::param('oai_proxy_host', ''));
+      $oai_proxy_port = trim((string) Minz_Request::param('oai_proxy_port', ''));
+      $oai_proxy_username = trim((string) Minz_Request::param('oai_proxy_username', ''));
+      $oai_proxy_password = (string) Minz_Request::param('oai_proxy_password', '');
 
       // If prompt is empty string, set to null so default can be applied
       // 如果提示词为空字符串，则设置为null以便应用默认值
@@ -194,11 +204,20 @@ final class ArticleSummaryExtension extends Minz_Extension
       // Set the configuration values
       // 设置配置值
       FreshRSS_Context::$user_conf->oai_url = $oai_url;
-      FreshRSS_Context::$user_conf->oai_key = $oai_key;
+      if ($oai_key !== '') {
+        FreshRSS_Context::$user_conf->oai_key = $oai_key;
+      }
       FreshRSS_Context::$user_conf->oai_model = $oai_model;
       FreshRSS_Context::$user_conf->oai_prompt = $oai_prompt;
       FreshRSS_Context::$user_conf->oai_provider = $oai_provider;
       FreshRSS_Context::$user_conf->oai_reading_speed = $oai_reading_speed;
+      FreshRSS_Context::$user_conf->oai_proxy_type = $oai_proxy_type;
+      FreshRSS_Context::$user_conf->oai_proxy_host = $oai_proxy_host;
+      FreshRSS_Context::$user_conf->oai_proxy_port = $oai_proxy_port;
+      FreshRSS_Context::$user_conf->oai_proxy_username = $oai_proxy_username;
+      if ($oai_proxy_password !== '') {
+        FreshRSS_Context::$user_conf->oai_proxy_password = $oai_proxy_password;
+      }
 
       // Save the configuration
       // 保存配置

@@ -7,8 +7,12 @@
 // 当DOM加载完成时初始化总结按钮
 if (document.readyState && document.readyState !== 'loading') {
   configureSummarizeButtons();
+  configureConnectionTest();
 } else {
-  document.addEventListener('DOMContentLoaded', configureSummarizeButtons, false);
+  document.addEventListener('DOMContentLoaded', function () {
+    configureSummarizeButtons();
+    configureConnectionTest();
+  }, false);
 }
 
 /**
@@ -59,7 +63,7 @@ function setOaiState(container, statusType, statusMsg, summaryText) {
     // 错误状态
     container.classList.remove('oai-loading');
     container.classList.add('oai-error');
-    content.innerHTML = statusMsg;
+    content.textContent = statusMsg;
     button.disabled = false;
   } else {
     // Success state
@@ -91,74 +95,87 @@ async function summarizeButtonClick(target) {
   if (!container) {
     return;
   }
-  
-  // Prevent multiple requests while loading
-  // 加载时防止多次请求
   if (container.classList.contains('oai-loading')) {
     return;
   }
 
-  // Set loading state
-  // 设置加载状态
-  const loadingText = container.querySelector('.oai-summary-btn').dataset.loadingText;
-  setOaiState(container, 1, loadingText, null);
-
-  // Get the request URL and prepare data
-  // 获取请求URL并准备数据
-  var url = target.dataset.request;
-  var data = {
-    ajax: true,
-    _csrf: context.csrf
-  };
+  const button = container.querySelector('.oai-summary-btn');
+  setOaiState(container, 1, button.dataset.loadingText, null);
 
   try {
-    // Send request to PHP backend
-    // 向PHP后端发送请求
-    const response = await axios.post(url, data, {
-      headers: {
-        'Content-Type': 'application/json'
-      }
+    const response = await fetch(target.dataset.request, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+      body: new URLSearchParams({ ajax: 'true', _csrf: context.csrf }).toString(),
+      credentials: 'same-origin'
     });
-
-    const xresp = response.data;
-    console.log(xresp);
-
-    // Check if response is valid
-    // 检查响应是否有效
-    if (response.status !== 200 || !xresp.response || !xresp.response.data) {
-      const requestFailedText = container.querySelector('.oai-summary-btn').dataset.requestFailedText;
-      throw new Error(requestFailedText);
+    const contentType = (response.headers.get('content-type') || '').toLowerCase();
+    if (!response.ok || !contentType.includes('text/event-stream')) {
+      const result = await response.json().catch(() => ({}));
+      throw new Error(result.message || button.dataset.requestFailedText || 'Request Failed');
     }
-
-    // Handle error response
-    // 处理错误响应
-    if (xresp.response.error) {
-      setOaiState(container, 2, xresp.response.data, null);
-    } else {
-      // Parse parameters returned by PHP
-      // 解析PHP返回的参数
-      const oaiParams = xresp.response.data;
-      const oaiProvider = xresp.response.provider;
-      
-      // Send request to appropriate AI provider
-      // 向合适的AI提供商发送请求
-      if (oaiProvider === 'openai') {
-        await sendOpenAIRequest(container, oaiParams);
-      } else if (oaiProvider === 'gemini') {
-        await sendGeminiRequest(container, oaiParams);
-      } else {
-        await sendOllamaRequest(container, oaiParams);
-      }
-    }
+    await consumeSummaryStream(response, container);
   } catch (error) {
     console.error(error);
-    // Show more specific error message
-    // 显示更具体的错误信息
-    const errorMsg = error.response?.data?.error?.message || 
-                    error.message || 
-                    'Request Failed';
-    setOaiState(container, 2, errorMsg, null);
+    setOaiState(container, 2, error.message || 'Request Failed', null);
   }
+}
+
+async function consumeSummaryStream(response, container) {
+  if (!response.body) {
+    throw new Error('The server did not return a readable response stream.');
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let text = '';
+  let finished = false;
+
+  const consumeFrame = (frame) => {
+    const data = frame.split(/\r?\n/)
+      .filter((line) => line.startsWith('data:'))
+      .map((line) => line.slice(5).trimStart())
+      .join('\n');
+    if (!data) return;
+    if (data === '[DONE]') {
+      finished = true;
+      return;
+    }
+    let event;
+    try {
+      event = JSON.parse(data);
+    } catch (error) {
+      throw new Error('The server returned an invalid summary event.');
+    }
+    if (event.error) {
+      throw new Error(event.error);
+    }
+    if (typeof event.text === 'string' && event.text !== '') {
+      text += event.text;
+      setOaiState(container, 0, null, marked.parse(text));
+    }
+  };
+
+  while (true) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    buffer += decoder.decode(chunk.value, { stream: true });
+    let separator;
+    while ((separator = buffer.search(/\r?\n\r?\n/)) !== -1) {
+      const frame = buffer.slice(0, separator);
+      const delimiter = buffer.slice(separator).match(/^\r?\n\r?\n/)[0];
+      buffer = buffer.slice(separator + delimiter.length);
+      consumeFrame(frame);
+      if (finished) break;
+    }
+    if (finished) break;
+  }
+  buffer += decoder.decode();
+  if (!finished && buffer.trim() !== '') consumeFrame(buffer);
+  if (!finished) {
+    throw new Error('The summary stream ended unexpectedly.');
+  }
+  setOaiState(container, 0, 'finish', null);
 }
 
 function findSummaryContainer(target) {
@@ -171,270 +188,43 @@ function findSummaryContainer(target) {
   return null;
 }
 
-/**
- * Send summarization request to OpenAI API
- * 向OpenAI API发送总结请求
- * 
- * @param {HTMLElement} container - The summary container element
- * @param {Object} oaiParams - OpenAI API parameters
- */
-async function sendOpenAIRequest(container, oaiParams) {
-  try {
-    // Prepare request body by removing URL and key
-    // 准备请求体，移除URL和密钥
-    let body = JSON.parse(JSON.stringify(oaiParams));
-    delete body['oai_url'];
-    delete body['oai_key'];
-    body["stream"] = true; // Ensure stream is true for OpenAI API
-    
-    // Send POST request to OpenAI API
-    // 向OpenAI API发送POST请求
-    const response = await fetch(oaiParams.oai_url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${oaiParams.oai_key}`
-      },
-      body: JSON.stringify(body)
-    });
-
-    if (!response.ok) {
-      throw new Error('Request Failed');
-    }
-
-    // Process streaming response with buffer
-    // 使用缓冲区处理流式响应
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder('utf-8');
-    let text = '';
-    let buffer = '';
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) {
-        // Complete the summary process
-        // 完成总结过程
-        setOaiState(container, 0, 'finish', null);
-        break;
-      }
-      
-      // Append new data to buffer
-      // 将新数据添加到缓冲区
-      buffer += decoder.decode(value, { stream: true });
-      
-      // Process each line in buffer
-      // 处理缓冲区中的每一行
-      let endIndex;
-      while ((endIndex = buffer.indexOf('\n')) !== -1) {
-        const line = buffer.slice(0, endIndex).trim();
-        buffer = buffer.slice(endIndex + 1);
-        
-        // Skip empty lines
-        // 跳过空行
-        if (!line) continue;
-        
-        // Check for done signal
-        // 检查是否完成
-        if (line === 'data: [DONE]') {
-          break;
-        }
-        
-        // Extract JSON data from line (remove "data: " prefix)
-        // 从行中提取JSON数据（移除"data: "前缀）
-        if (line.startsWith('data: ')) {
-          const jsonString = line.slice(6).trim();
-          try {
-            const json = JSON.parse(jsonString);
-            if (json.choices && json.choices[0].delta) {
-              const delta = json.choices[0].delta;
-              if (delta.content) {
-                text += delta.content;
-                // Update the summary content
-                // 更新总结内容
-                setOaiState(container, 0, null, marked.parse(text));
-              }
-            }
-          } catch (e) {
-            // If JSON parsing fails, output the error
-            // 如果JSON解析失败，输出错误
-            console.error('Error parsing OpenAI response:', e, 'Line:', jsonString);
-          }
-        }
-      }
-    }
-  } catch (error) {
-    console.error(error);
-    // Show more specific error message
-    // 显示更具体的错误信息
-    const errorMsg = error.response?.data?.error?.message || 
-                    error.message || 
-                    'Request Failed';
-    setOaiState(container, 2, errorMsg, null);
-  }
+function configureConnectionTest() {
+  const button = document.getElementById('oai-test-connection');
+  if (!button) return;
+  button.addEventListener('click', () => testConnection(button), false);
 }
 
+async function testConnection(button) {
+  const form = button.closest('form');
+  const status = document.getElementById('oai-test-connection-status');
+  if (!form || !status) return;
 
-/**
- * Send summarization request to Ollama API
- * 向Ollama API发送总结请求
- * 
- * @param {HTMLElement} container - The summary container element
- * @param {Object} oaiParams - Ollama API parameters
- */
-async function sendOllamaRequest(container, oaiParams){
+  const originalText = button.textContent;
+  button.disabled = true;
+  button.textContent = button.dataset.runningText || 'Testing…';
+  status.textContent = '';
+  status.dataset.state = '';
+
   try {
-    // Send POST request to Ollama API
-    // 向Ollama API发送POST请求
-    const headers = {
-      'Content-Type': 'application/json'
-    };
-    
-    // Only add Authorization header if API key exists
-    // 只有当API key存在时才添加Authorization头
-    if (oaiParams.oai_key && oaiParams.oai_key.trim() !== '') {
-      headers['Authorization'] = `Bearer ${oaiParams.oai_key}`;
-    }
-    
-    const response = await fetch(oaiParams.oai_url, {
+    const body = new URLSearchParams();
+    new FormData(form).forEach((value, name) => body.append(name, String(value)));
+    const response = await fetch(button.dataset.testUrl, {
       method: 'POST',
-      headers: headers,
-      body: JSON.stringify(oaiParams)
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+      body: body.toString(),
+      credentials: 'same-origin'
     });
-
-    if (!response.ok) {
-      throw new Error('Request Failed');
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || !result.success) {
+      throw new Error(result.message || 'Connection test failed.');
     }
-
-    // Process streaming response with buffer
-    // 使用缓冲区处理流式响应
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder('utf-8');
-    let text = '';
-    let buffer = '';
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) {
-        // Complete the summary process
-        // 完成总结过程
-        setOaiState(container, 0, 'finish', null);
-        break;
-      }
-      
-      // Append new data to buffer
-      // 将新数据添加到缓冲区
-      buffer += decoder.decode(value, { stream: true });
-      
-      // Process complete JSON objects from the buffer
-      // 从缓冲区处理完整的JSON对象
-      let endIndex;
-      while ((endIndex = buffer.indexOf('\n')) !== -1) {
-        const jsonString = buffer.slice(0, endIndex).trim();
-        try {
-          if (jsonString) {
-            const json = JSON.parse(jsonString);
-            text += json.response;
-            
-            // Update the summary content
-            // 更新总结内容
-            setOaiState(container, 0, null, marked.parse(text));
-          }
-        } catch (e) {
-          // If JSON parsing fails, output the error and keep the chunk for future attempts
-          // 如果JSON解析失败，输出错误并保留该块用于后续尝试
-          console.error('Error parsing JSON:', e, 'Chunk:', jsonString);
-        }
-        
-        // Remove the processed part from the buffer
-        // 从缓冲区移除已处理的部分
-        buffer = buffer.slice(endIndex + 1); // +1 to remove the newline character
-      }
-    }
+    status.textContent = button.dataset.successText || result.message || 'Connection successful.';
+    status.dataset.state = 'success';
   } catch (error) {
-    console.error(error);
-    // Show more specific error message
-    // 显示更具体的错误信息
-    const errorMsg = error.response?.data?.error?.message || 
-                    error.message || 
-                    'Request Failed';
-    setOaiState(container, 2, errorMsg, null);
-  }
-}
-
-/**
- * Send summarization request to Gemini API
- * 向Gemini API发送总结请求
- * 
- * @param {HTMLElement} container - The summary container element
- * @param {Object} oaiParams - Gemini API parameters
- */
-async function sendGeminiRequest(container, oaiParams) {
-  try {
-    const url = `${oaiParams.oai_url}?key=${oaiParams.oai_key}&alt=sse`;
-    const body = {
-      systemInstruction: { parts: [{ text: oaiParams.systemInstruction }] },
-      contents: [{ parts: [{ text: oaiParams.prompt }] }]
-    };
-
-    // Send POST request to Gemini API
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(body)
-    });
-
-    if (!response.ok) {
-      const errorData = await response.json().catch(() => ({}));
-      const errorMsg = errorData.error?.message || 'Request Failed';
-      throw new Error(errorMsg);
-    }
-
-    // Process streaming response with buffer
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder('utf-8');
-    let text = '';
-    let buffer = '';
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) {
-        setOaiState(container, 0, 'finish', null);
-        break;
-      }
-
-      buffer += decoder.decode(value, { stream: true });
-
-      let endIndex;
-      while ((endIndex = buffer.indexOf('\n')) !== -1) {
-        const line = buffer.slice(0, endIndex).trim();
-        buffer = buffer.slice(endIndex + 1);
-
-        if (!line) continue;
-
-        if (line.startsWith('data: ')) {
-          const jsonString = line.slice(6).trim();
-          if (jsonString) {
-            try {
-              const json = JSON.parse(jsonString);
-              if (json.candidates && json.candidates[0] && json.candidates[0].content && json.candidates[0].content.parts && json.candidates[0].content.parts[0]) {
-                const chunkText = json.candidates[0].content.parts[0].text;
-                if (chunkText) {
-                  text += chunkText;
-                  setOaiState(container, 0, null, marked.parse(text));
-                }
-              }
-            } catch (e) {
-              console.error('Error parsing Gemini response:', e, 'Line:', jsonString);
-            }
-          }
-        }
-      }
-    }
-  } catch (error) {
-    console.error(error);
-    const errorMsg = error.message || 'Request Failed';
-    setOaiState(container, 2, errorMsg, null);
+    status.textContent = error.message || 'Connection test failed.';
+    status.dataset.state = 'error';
+  } finally {
+    button.disabled = false;
+    button.textContent = originalText;
   }
 }

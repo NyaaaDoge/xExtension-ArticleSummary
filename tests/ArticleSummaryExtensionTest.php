@@ -220,6 +220,55 @@ class ArticleSummaryExtensionTest extends TestCase
         $this->assertSame(400, $userConf->oai_reading_speed);
     }
 
+    public function testConfigureActionKeepsSavedApiKeyWhenPasswordFieldIsBlank(): void
+    {
+        $userConf = new TestArticleSummaryUserConf();
+        $userConf->oai_key = 'existing-secret';
+        \FreshRSS_Context::$user_conf = $userConf;
+        \Minz_Request::$post = true;
+        \Minz_Request::$params = ['oai_key' => ''];
+
+        (new \ArticleSummaryExtension())->handleConfigureAction();
+
+        $this->assertSame('existing-secret', $userConf->oai_key);
+    }
+
+    public function testConfigureActionReplacesApiKeyWhenNewValueIsEntered(): void
+    {
+        $userConf = new TestArticleSummaryUserConf();
+        $userConf->oai_key = 'old-secret';
+        \FreshRSS_Context::$user_conf = $userConf;
+        \Minz_Request::$post = true;
+        \Minz_Request::$params = ['oai_key' => 'new-secret'];
+
+        (new \ArticleSummaryExtension())->handleConfigureAction();
+
+        $this->assertSame('new-secret', $userConf->oai_key);
+    }
+
+    public function testConfigureActionSavesProxySettingsAndKeepsBlankPassword(): void
+    {
+        $userConf = new TestArticleSummaryUserConf();
+        $userConf->oai_proxy_password = 'existing-proxy-secret';
+        \FreshRSS_Context::$user_conf = $userConf;
+        \Minz_Request::$post = true;
+        \Minz_Request::$params = [
+            'oai_proxy_type' => 'socks5h',
+            'oai_proxy_host' => '127.0.0.1',
+            'oai_proxy_port' => '1080',
+            'oai_proxy_username' => 'proxy-user',
+            'oai_proxy_password' => '',
+        ];
+
+        (new \ArticleSummaryExtension())->handleConfigureAction();
+
+        $this->assertSame('socks5h', $userConf->oai_proxy_type);
+        $this->assertSame('127.0.0.1', $userConf->oai_proxy_host);
+        $this->assertSame('1080', $userConf->oai_proxy_port);
+        $this->assertSame('proxy-user', $userConf->oai_proxy_username);
+        $this->assertSame('existing-proxy-secret', $userConf->oai_proxy_password);
+    }
+
     public function testAddSummaryButtonDoesNotDoubleEscapeRequestUrl(): void
     {
         \Minz_Url::$displayUrl = './?c=ArticleSummary&amp;a=summarize&amp;params%5Bid%5D=entry-1';

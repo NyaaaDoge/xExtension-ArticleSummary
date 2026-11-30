@@ -35,6 +35,8 @@ To configure the extension, follow these steps:
 
 ## Usage
 
+AI requests are sent from the FreshRSS server, which streams generated text back to the browser. The API key is not sent to the browser. PHP cURL must be enabled on the FreshRSS server. The extension can connect directly or through HTTP, HTTPS, SOCKS5, and SOCKS5H proxies. The connection test sends a short generation request using the current form values without saving them and may incur a small API charge.
+
 Once configured, the extension will automatically add a "summarize" button to each article. Clicking this button will:
 
 1. Send the article content to the configured API.

@@ -58,24 +58,38 @@ function loadScript() {
       log() {},
       error() {},
     },
-    __duringPost: null,
+    __duringFetch: null,
     context: { csrf: 'csrf-token' },
-    axios: {
-      async post() {
-        if (context.__duringPost) {
-          context.__duringPost();
-        }
-
-        return {
-          status: 200,
-          data: {
-            response: {
-              data: 'Backend error',
-              error: true,
-            },
-          },
-        };
+    marked: {
+      parse(text) {
+        return `<p>${text}</p>`;
       },
+    },
+    TextDecoder,
+    TextEncoder,
+    URLSearchParams,
+    fetch: async (url, options) => {
+      if (context.__duringFetch) {
+        context.__duringFetch(url, options);
+      }
+      const stream = new TextEncoder().encode('data: {"text":"Summary"}\n\ndata: [DONE]\n\n');
+      let read = false;
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'text/event-stream; charset=utf-8' },
+        body: {
+          getReader() {
+            return {
+              async read() {
+                if (read) return { done: true };
+                read = true;
+                return { done: false, value: stream };
+              },
+            };
+          },
+        },
+      };
     },
     document: {
       readyState: 'loading',
@@ -104,14 +118,19 @@ test('summary click resolves the outer summary wrapper when button is inside hea
   const content = wrapper.appendChild(createElement('oai-summary-content'));
   let sawLoadingBeforeBackendResponse = false;
 
-  context.__duringPost = () => {
+  context.__duringFetch = (url, options) => {
     assert.equal(content.innerHTML, 'Loading...');
     assert.equal(button.disabled, true);
     assert.equal(wrapper.classList.contains('oai-loading'), true);
+    assert.equal(url, '/summary');
+    assert.equal(options.credentials, 'same-origin');
+    assert.equal(options.body, 'ajax=true&_csrf=csrf-token');
     sawLoadingBeforeBackendResponse = true;
   };
 
   await context.summarizeButtonClick(button);
 
   assert.equal(sawLoadingBeforeBackendResponse, true);
+  assert.equal(content.innerHTML, '<p>Summary</p>');
+  assert.equal(button.disabled, false);
 });
