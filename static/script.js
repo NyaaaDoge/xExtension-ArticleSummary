@@ -192,9 +192,16 @@ function findSummaryContainer(target) {
 }
 
 function configureConnectionTest() {
-  const button = document.getElementById('oai-test-connection');
-  if (!button) return;
-  button.addEventListener('click', () => testConnection(button), false);
+  // The FreshRSS slider inserts configuration forms after the page has loaded.
+  // FreshRSS 侧栏会在页面加载完成后才插入配置表单。
+  document.addEventListener('click', handleConnectionTestClick, false);
+}
+
+function handleConnectionTestClick(event) {
+  const button = event.target.closest && event.target.closest('#oai-test-connection');
+  if (!button || button.disabled) return;
+  event.preventDefault();
+  return testConnection(button);
 }
 
 async function testConnection(button) {

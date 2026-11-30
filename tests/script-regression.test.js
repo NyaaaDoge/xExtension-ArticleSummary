@@ -138,11 +138,15 @@ test('summary click resolves the outer summary wrapper when button is inside hea
   assert.equal(button.disabled, false);
 });
 
-test('connection test remains available when the summary root is absent', async () => {
-  const context = loadScript();
+function createConnectionTestForm(context) {
   const listeners = {};
   const status = { textContent: '', dataset: {} };
-  const form = {};
+  const form = {
+    fields: {
+      _csrf: 'csrf-token',
+      oai_url: 'https://api.example.test',
+    },
+  };
   const button = {
     dataset: {
       testUrl: '/test-connection',
@@ -155,11 +159,11 @@ test('connection test remains available when the summary root is absent', async 
       listeners[name] = callback;
     },
     closest(selector) {
-      assert.equal(selector, 'form');
-      return form;
+      if (selector === 'form') return form;
+      if (selector === '#oai-test-connection') return this;
+      return null;
     },
   };
-  let request;
 
   context.document.getElementById = (id) => {
     if (id === 'global') return null;
@@ -168,11 +172,33 @@ test('connection test remains available when the summary root is absent', async 
     return null;
   };
   context.FormData = class {
+    constructor(source) {
+      assert.equal(source, form);
+    }
+
     forEach(callback) {
-      callback('csrf-token', '_csrf');
-      callback('https://api.example.test', 'oai_url');
+      Object.entries(form.fields).forEach(([name, value]) => callback(value, name));
     }
   };
+
+  return {
+    button,
+    status,
+    form,
+    click(target = button) {
+      if (button.disabled) return Promise.resolve();
+      const event = { target, preventDefault() {} };
+      const handlers = [listeners.click, context.__documentListeners.click].filter(Boolean);
+      return Promise.all(handlers.map((handler) => handler(event)));
+    },
+  };
+}
+
+test('connection test remains available when the summary root is absent', async () => {
+  const context = loadScript();
+  const { button, status, click } = createConnectionTestForm(context);
+  let request;
+
   context.fetch = async (url, options) => {
     request = { url, options };
     return {
@@ -184,13 +210,78 @@ test('connection test remains available when the summary root is absent', async 
   };
 
   context.__documentListeners.DOMContentLoaded();
-  assert.equal(typeof listeners.click, 'function');
-  await listeners.click();
+  await click();
 
   assert.equal(request.url, '/test-connection');
+  assert.equal(request.options.method, 'POST');
+  assert.equal(request.options.credentials, 'same-origin');
   assert.match(request.options.body, /_csrf=csrf-token/);
   assert.match(request.options.body, /oai_url=https%3A%2F%2Fapi.example.test/);
   assert.equal(status.textContent, 'Connection successful.');
   assert.equal(status.dataset.state, 'success');
   assert.equal(button.disabled, false);
+  assert.equal(button.textContent, 'Test connection');
+});
+
+test('connection test works when the configuration slider is opened and reopened after page load', async () => {
+  const context = loadScript();
+  context.document.getElementById = () => null;
+  context.__documentListeners.DOMContentLoaded();
+  const requests = [];
+  context.fetch = async (url, options) => {
+    requests.push({ url, options });
+    return {
+      ok: true,
+      async json() {
+        return { success: true };
+      },
+    };
+  };
+
+  for (let opening = 1; opening <= 2; opening++) {
+    const { button, status, form, click } = createConnectionTestForm(context);
+    form.fields.oai_url = `https://api-${opening}.example.test`;
+    const child = { closest: (selector) => button.closest(selector) };
+
+    await click(child);
+
+    assert.equal(requests.length, opening);
+    assert.equal(requests[opening - 1].url, '/test-connection');
+    assert.equal(new URLSearchParams(requests[opening - 1].options.body).get('oai_url'), form.fields.oai_url);
+    assert.equal(status.dataset.state, 'success');
+    assert.equal(button.disabled, false);
+  }
+});
+
+test('connection test shows loading and server errors for a dynamically inserted form', async () => {
+  const context = loadScript();
+  context.document.getElementById = () => null;
+  context.__documentListeners.DOMContentLoaded();
+  const { button, status, click } = createConnectionTestForm(context);
+  let finishRequest;
+  let requestCount = 0;
+  context.fetch = () => {
+    requestCount++;
+    return new Promise((resolve) => { finishRequest = resolve; });
+  };
+
+  const pendingClick = click();
+  assert.equal(button.disabled, true);
+  assert.equal(button.textContent, 'Testing…');
+  assert.equal(requestCount, 1);
+  await click();
+  assert.equal(requestCount, 1);
+
+  finishRequest({
+    ok: false,
+    async json() {
+      return { success: false, message: 'The server could not connect to the API.' };
+    },
+  });
+  await pendingClick;
+
+  assert.equal(status.dataset.state, 'error');
+  assert.equal(status.textContent, 'The server could not connect to the API.');
+  assert.equal(button.disabled, false);
+  assert.equal(button.textContent, 'Test connection');
 });
