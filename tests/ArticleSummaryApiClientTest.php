@@ -118,6 +118,34 @@ final class ArticleSummaryApiClientTest extends TestCase
         }
     }
 
+    public function testSummaryAndConnectionRequestsHaveBoundedTimeouts(): void
+    {
+        if (!defined('CURLOPT_TIMEOUT')) {
+            $this->markTestSkipped('PHP cURL is not available.');
+        }
+
+        $client = new \ArticleSummaryApiClient();
+        $constants = (new \ReflectionClass(\ArticleSummaryApiClient::class))->getConstants();
+        $method = new \ReflectionMethod($client, 'baseCurlOptions');
+        $request = \ArticleSummaryApiClient::buildRequest([
+            'provider' => 'openai',
+            'url' => 'https://api.example.test',
+            'api_key' => 'secret-token',
+            'model' => 'summary-model',
+        ], 'System prompt', 'Article text', true);
+
+        $this->assertSame(240, $constants['SUMMARY_TIMEOUT_SECONDS']);
+        $this->assertSame(30, $constants['CONNECTION_TIMEOUT_SECONDS']);
+        $this->assertSame(
+            240,
+            $method->invoke($client, $request, [], $constants['SUMMARY_TIMEOUT_SECONDS'])[CURLOPT_TIMEOUT]
+        );
+        $this->assertSame(
+            30,
+            $method->invoke($client, $request, [], $constants['CONNECTION_TIMEOUT_SECONDS'])[CURLOPT_TIMEOUT]
+        );
+    }
+
     public function testProviderStreamFramesAreNormalizedToText(): void
     {
         $this->assertSame('Hello', $this->parseStreamText(

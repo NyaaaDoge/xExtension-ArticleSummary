@@ -62,8 +62,10 @@ final class FreshExtension_ArticleSummary_Controller extends Minz_ActionControll
       $this->generateSummary($entry, $automatic);
     } catch (RuntimeException $error) {
       $busy = $error->getCode() === 409;
+      if (!$busy) $this->logError('Summary request failed', $error);
       $this->sendJsonError($busy ? $error->getMessage() : _t('ArticleSummary.status.storage_failed'), $busy ? 409 : 500);
     } catch (Throwable $error) {
+      $this->logError('Summary request failed', $error);
       $this->sendJsonError(_t('ArticleSummary.status.storage_failed'), 500);
     } finally {
       ArticleSummaryState::release($lock);
@@ -94,6 +96,7 @@ final class FreshExtension_ArticleSummary_Controller extends Minz_ActionControll
     }
 
     if (!function_exists('curl_init')) {
+      $this->logError('Summary generation unavailable', 'PHP cURL is not enabled.');
       $this->sendJsonError('PHP cURL is required for server-side API requests.', 500);
       return;
     }
@@ -119,13 +122,16 @@ final class FreshExtension_ArticleSummary_Controller extends Minz_ActionControll
         } : null
       );
       if (!$result['success']) {
+        $this->logError('Summary API request failed', (string) ($result['message'] ?? 'The API request failed.'), $config);
         $this->writeStreamEvent(['error' => $result['message'] ?? 'The API request failed.']);
       } elseif (trim($summary) === '' || !$store->saveSummary($entry->id(), $summary)) {
+        $this->logError('Summary could not be saved', 'The summary store rejected the generated result.');
         $this->writeStreamEvent(['error' => _t('ArticleSummary.status.storage_failed')]);
       } else {
         $this->writeStreamEvent(['saved' => true, 'revision' => hash('sha256', $summary)]);
       }
     } catch (Throwable $error) {
+      $this->logError('Summary generation failed', $error, $config);
       $this->writeStreamEvent(['error' => _t('ArticleSummary.status.storage_failed')]);
     }
     $this->writeStreamEvent('[DONE]');
@@ -168,10 +174,12 @@ final class FreshExtension_ArticleSummary_Controller extends Minz_ActionControll
       $settings = ['enabled' => $this->requestString('enabled', '') === '1', 'min_characters' => $minimum];
       try {
         if (!(new ArticleSummaryStore())->saveFeedSettings($id, $settings)) {
+          $this->logError('Feed summary settings could not be saved', 'The settings store rejected the update.');
           $this->sendJsonError(_t('ArticleSummary.automation.save_failed'), 500);
           return;
         }
       } catch (Throwable $error) {
+        $this->logError('Feed summary settings could not be saved', $error);
         $this->sendJsonError(_t('ArticleSummary.automation.save_failed'), 500);
         return;
       }
@@ -194,6 +202,9 @@ final class FreshExtension_ArticleSummary_Controller extends Minz_ActionControll
     }
     $config = $this->configurationFromRequest();
     $result = (new ArticleSummaryApiClient())->testConnection($config);
+    if (!$result['success']) {
+      $this->logError('API connection test failed', $result['message'], $config);
+    }
     $status = $result['success'] ? 200 : 400;
     $this->sendJson($result, $status);
   }
@@ -270,6 +281,26 @@ final class FreshExtension_ArticleSummary_Controller extends Minz_ActionControll
     $this->sendJson(['success' => false, 'message' => $message], $status);
   }
 
+  private function logError(string $context, Throwable|string $error, ?array $config = null): void
+  {
+    $message = $error instanceof Throwable
+      ? get_class($error) . ': ' . $error->getMessage()
+      : $error;
+    foreach (['api_key', 'proxy_username', 'proxy_password'] as $secretKey) {
+      $secret = (string) ($config[$secretKey] ?? '');
+      if ($secret !== '') {
+        $message = str_replace([$secret, rawurlencode($secret)], '[redacted]', $message);
+      }
+    }
+    $message = preg_replace('/[\r\n]+/', ' ', $message) ?? $message;
+    $line = '[ArticleSummary] ' . $context . ': ' . $message;
+    if (class_exists('Minz_Log') && method_exists('Minz_Log', 'error')) {
+      Minz_Log::error($line);
+    } else {
+      error_log($line);
+    }
+  }
+
   private function sendJson(array $response, int $status): void
   {
     http_response_code($status);
@@ -284,7 +315,7 @@ final class FreshExtension_ArticleSummary_Controller extends Minz_ActionControll
       ob_end_clean();
     }
     @ini_set('zlib.output_compression', '0');
-    @set_time_limit(610);
+    @set_time_limit(250);
     http_response_code(200);
     header('Content-Type: text/event-stream; charset=utf-8');
     header('Cache-Control: no-cache, no-transform');

@@ -6,6 +6,8 @@
 final class ArticleSummaryApiClient
 {
   private const USER_AGENT = 'FreshRSS-ArticleSummary/0.5.2';
+  private const SUMMARY_TIMEOUT_SECONDS = 240;
+  private const CONNECTION_TIMEOUT_SECONDS = 30;
 
   /**
    * Build an HTTP request for one of the supported provider APIs.
@@ -158,7 +160,7 @@ final class ArticleSummaryApiClient
 
     try {
       $request = self::buildRequest($config, 'Reply only with OK.', 'Connectivity test. Reply only with OK.', false);
-      $options = $this->baseCurlOptions($request, $config);
+      $options = $this->baseCurlOptions($request, $config, self::CONNECTION_TIMEOUT_SECONDS);
       $options[CURLOPT_RETURNTRANSFER] = true;
       $handle = curl_init($request['url']);
       if ($handle === false) {
@@ -211,7 +213,7 @@ final class ArticleSummaryApiClient
 
     try {
       $request = self::buildRequest($config, $systemPrompt, $userPrompt, true);
-      $options = $this->baseCurlOptions($request, $config);
+      $options = $this->baseCurlOptions($request, $config, self::SUMMARY_TIMEOUT_SECONDS);
       $buffer = '';
       $errorBody = '';
       $streamError = null;
@@ -292,14 +294,14 @@ final class ArticleSummaryApiClient
   }
 
   /** @return array<int, mixed> */
-  private function baseCurlOptions(array $request, array $config): array
+  private function baseCurlOptions(array $request, array $config, int $timeoutSeconds): array
   {
     $options = [
       CURLOPT_POST => true,
       CURLOPT_HTTPHEADER => $request['headers'],
       CURLOPT_POSTFIELDS => $request['body'],
       CURLOPT_CONNECTTIMEOUT => 15,
-      CURLOPT_TIMEOUT => 600,
+      CURLOPT_TIMEOUT => $timeoutSeconds,
       CURLOPT_FOLLOWLOCATION => false,
       CURLOPT_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,
     ];

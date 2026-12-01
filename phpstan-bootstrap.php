@@ -86,6 +86,17 @@ if (!class_exists('Minz_User')) {
     }
 }
 
+if (!class_exists('Minz_Log')) {
+    class Minz_Log {
+        public static array $errors = [];
+        public static function error(string $message): void {
+            self::$errors[] = $message;
+            $path = getenv('ARTICLE_SUMMARY_TEST_LOG');
+            if (is_string($path) && $path !== '') file_put_contents($path, $message . PHP_EOL, FILE_APPEND | LOCK_EX);
+        }
+    }
+}
+
 if (!class_exists('Minz_Extension')) {
     class Minz_Extension {
         protected array $csp_policies = [];

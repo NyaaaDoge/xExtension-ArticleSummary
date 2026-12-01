@@ -38,6 +38,8 @@ To configure the extension, follow these steps:
 
 ## Usage
 
+Summary generation is limited to four minutes and connection tests to 30 seconds. Failures are written to the FreshRSS error log with the `[ArticleSummary]` prefix; credentials and article text are not intentionally logged.
+
 AI requests are sent from the FreshRSS server, which streams generated text back to the browser. The API key is not sent to the browser. Generating summaries, changing automatic settings and testing connections require login. PHP cURL must be enabled on the FreshRSS server. The extension can connect directly or through HTTP, HTTPS, SOCKS5, and SOCKS5H proxies. The connection test sends a short generation request using the current form values without saving them and may incur a small API charge.
 
 Once configured, the extension will automatically add a "summarize" button to each article. Clicking this button will:

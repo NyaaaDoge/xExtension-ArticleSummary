@@ -83,6 +83,8 @@ if ($path === '/state') {
         'feed' => $pdo->query('SELECT * FROM _feed')->fetch(PDO::FETCH_ASSOC),
         'usage' => is_file(USERS_PATH . '/test-user/.articlesummary-usage.json')
             ? json_decode(file_get_contents(USERS_PATH . '/test-user/.articlesummary-usage.json'), true) : null,
+        'errors' => is_file((string) getenv('ARTICLE_SUMMARY_TEST_LOG'))
+            ? file((string) getenv('ARTICLE_SUMMARY_TEST_LOG'), FILE_IGNORE_NEW_LINES) : [],
     ]);
     return;
 }

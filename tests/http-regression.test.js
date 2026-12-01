@@ -59,6 +59,7 @@ test('HTTP streaming, SQLite persistence, feed settings and server-side usage pr
     const child = spawn('php', [...phpOptions, '-S', `127.0.0.1:${port}`, path.resolve('tests/http-fixture.php')], {
       windowsHide: true,
       env: { ...process.env, ARTICLE_SUMMARY_TEST_STATE: path.join(directory, 'state.sqlite'),
+        ARTICLE_SUMMARY_TEST_LOG: path.join(directory, 'errors.log'),
         ARTICLE_SUMMARY_TEST_PROVIDER: `http://127.0.0.1:${provider.address().port}` },
       stdio: ['ignore', 'ignore', 'pipe']
     });
@@ -137,6 +138,9 @@ test('HTTP streaming, SQLite persistence, feed settings and server-side usage pr
       assert.doesNotMatch(stream, /"saved":true/);
       assert.equal(attrs(await state(), 1).articlesummary_summary, '**Saved summary** 中文');
     }
+    const errors = (await state()).errors;
+    assert.ok(errors.some((message) => message.includes('[ArticleSummary] Summary API request failed')), JSON.stringify(errors));
+    assert.ok(errors.every((message) => !message.includes('fixture-key')));
     mode = 'success';
   });
   await t.test('stale regeneration requests reuse the newer revision instead of repeating API usage', async () => {
