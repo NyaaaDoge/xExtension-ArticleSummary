@@ -3,9 +3,13 @@
  * ArticleSummaryExtension - FreshRSS extension for AI article summarization
  * ArticleSummaryExtension - 用于AI文章总结的FreshRSS插件
  */
+require_once __DIR__ . '/lib/ArticleSummaryStore.php';
+require_once __DIR__ . '/lib/ArticleSummaryState.php';
+
 final class ArticleSummaryExtension extends Minz_Extension
 {
   public const READING_SPEED_DEFAULT = 400;
+  private ?array $displayFeeds = null;
 
   /**
    * Content Security Policy settings
@@ -26,6 +30,8 @@ final class ArticleSummaryExtension extends Minz_Extension
     // 注册钩子，为每篇文章添加总结按钮
     // 使用字符串方式以兼容旧版本 FreshRSS
     $this->registerHook('entry_before_display', [$this, 'addSummaryButton']);
+    $this->registerHook('entry_before_update', [$this, 'preserveSummary']);
+    $this->registerHook('js_vars', [$this, 'javascriptVariables']);
 
     // Register controller for handling summarization requests
     // 注册控制器以处理总结请求
@@ -75,7 +81,12 @@ final class ArticleSummaryExtension extends Minz_Extension
     ));
 
     $entryContent = $entry->content();
-    $wordCount = $this->countVisibleCharacters($entryContent);
+    $wordCount = self::countVisibleCharacters($entryContent);
+    $summary = $entry->attributeString(ArticleSummaryStore::SUMMARY) ?? '';
+    // Reuse the preloaded feed collection; no extra query for every article in a timeline.
+    $this->displayFeeds ??= FreshRSS_Context::feeds();
+    $settings = ArticleSummaryState::feedSettings($this->displayFeeds[$entry->feedId()] ?? null);
+    $automatic = $settings['enabled'] && $wordCount >= $settings['min_characters'];
     $wordCountText = $this->formatWordCount($wordCount) . ' · ' . $this->formatReadingTime($wordCount);
     $requestUrl = html_entity_decode($url_summary, ENT_QUOTES | ENT_HTML5, 'UTF-8');
 
@@ -89,17 +100,19 @@ final class ArticleSummaryExtension extends Minz_Extension
     // Add summary button and container to article content with translated texts as data attributes
     // 向文章内容添加总结按钮和容器，并将翻译文本作为data属性
     $entry->_content(
-      '<div class="oai-summary-wrap">'
+      '<div class="oai-summary-wrap" data-automatic="' . ($automatic ? '1' : '0') . '" data-saved="' . ($summary !== '' ? '1' : '0') . '" data-revision="' . ($summary === '' ? '' : hash('sha256', $summary)) . '">'
       . '<div class="oai-summary-header">'
       . '<button data-request="' . htmlspecialchars($requestUrl, ENT_QUOTES, 'UTF-8') . '" '
       . 'data-summarize-text="' . htmlspecialchars($summarizeText, ENT_QUOTES, 'UTF-8') . '" '
+      . 'data-regenerate-text="' . htmlspecialchars(_t('ArticleSummary.button.regenerate'), ENT_QUOTES, 'UTF-8') . '" '
       . 'data-loading-text="' . htmlspecialchars($loadingText, ENT_QUOTES, 'UTF-8') . '" '
       . 'data-error-text="' . htmlspecialchars($errorText, ENT_QUOTES, 'UTF-8') . '" '
       . 'data-request-failed-text="' . htmlspecialchars($requestFailedText, ENT_QUOTES, 'UTF-8') . '" '
-      . 'class="btn btn-important oai-summary-btn">' . htmlspecialchars($summarizeText, ENT_QUOTES, 'UTF-8') . '</button>'
+      . 'class="btn btn-important oai-summary-btn">' . htmlspecialchars($summary !== '' ? _t('ArticleSummary.button.regenerate') : $summarizeText, ENT_QUOTES, 'UTF-8') . '</button>'
       . '<span class="oai-summary-meta">' . htmlspecialchars($wordCountText, ENT_QUOTES, 'UTF-8') . '</span>'
       . '</div>'
-      . '<div class="oai-summary-content"></div>'
+      . '<p class="oai-summary-status" role="status" aria-live="polite"></p>'
+      . '<div class="oai-summary-content">' . ($summary === '' ? '' : '<pre class="oai-summary-source">' . htmlspecialchars($summary, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . '</pre>') . '</div>'
       . '</div>'
       . $entryContent
     );
@@ -107,7 +120,7 @@ final class ArticleSummaryExtension extends Minz_Extension
     return $entry;
   }
 
-  private function countVisibleCharacters(string $content): int
+  public static function countVisibleCharacters(string $content): int
   {
     $text = preg_replace('/<(script|style)\b[^>]*>.*?<\/\1>/is', '', $content);
     if (!is_string($text)) {
@@ -211,6 +224,9 @@ final class ArticleSummaryExtension extends Minz_Extension
       FreshRSS_Context::$user_conf->oai_prompt = $oai_prompt;
       FreshRSS_Context::$user_conf->oai_provider = $oai_provider;
       FreshRSS_Context::$user_conf->oai_reading_speed = $oai_reading_speed;
+      FreshRSS_Context::$user_conf->oai_auto_daily_limit = ArticleSummaryState::dailyLimit(
+        Minz_Request::param('oai_auto_daily_limit', FreshRSS_Context::$user_conf->oai_auto_daily_limit ?? null)
+      );
       FreshRSS_Context::$user_conf->oai_proxy_type = $oai_proxy_type;
       FreshRSS_Context::$user_conf->oai_proxy_host = $oai_proxy_host;
       FreshRSS_Context::$user_conf->oai_proxy_port = $oai_proxy_port;
@@ -223,5 +239,27 @@ final class ArticleSummaryExtension extends Minz_Extension
       // 保存配置
       FreshRSS_Context::$user_conf->save();
     }
+  }
+
+  /** Feed updates create a new Entry object; carry over our saved summary by feed/GUID. */
+  public function preserveSummary(FreshRSS_Entry $entry): FreshRSS_Entry
+  {
+    $stored = FreshRSS_Factory::createEntryDao()?->searchByGuid($entry->feedId(), $entry->guid());
+    $summary = $stored?->attributeString(ArticleSummaryStore::SUMMARY);
+    if ($summary !== null) $entry->_attribute(ArticleSummaryStore::SUMMARY, $summary);
+    return $entry;
+  }
+
+  public function javascriptVariables(array $vars): array
+  {
+    $labels = [];
+    foreach (['title', 'enabled', 'minimum', 'minimum_help', 'warning', 'loading', 'load_failed', 'saving', 'save_failed'] as $key) {
+      $labels[$key] = _t('ArticleSummary.automation.' . $key);
+    }
+    $vars['ArticleSummary'] = [
+      'feedSettingsUrl' => html_entity_decode(Minz_Url::display(['c' => 'ArticleSummary', 'a' => 'feedSettings']), ENT_QUOTES | ENT_HTML5, 'UTF-8'),
+      'labels' => $labels,
+    ];
+    return $vars;
   }
 }

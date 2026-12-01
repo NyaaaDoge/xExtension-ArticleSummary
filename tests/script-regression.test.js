@@ -44,6 +44,16 @@ function createElement(classNames, dataset = {}) {
 
       return null;
     },
+    querySelectorAll(selector) {
+      const matches = [];
+      const stack = [...this.children];
+      while (stack.length) {
+        const current = stack.shift();
+        if (current.matches(selector)) matches.push(current);
+        stack.push(...current.children);
+      }
+      return matches;
+    },
   };
 
   element.classList.owner = element;
@@ -61,11 +71,7 @@ function loadScript() {
     __duringFetch: null,
     __documentListeners: {},
     context: { csrf: 'csrf-token' },
-    marked: {
-      parse(text) {
-        return `<p>${text}</p>`;
-      },
-    },
+    marked: require('../static/marked.js'),
     TextDecoder,
     TextEncoder,
     URLSearchParams,
@@ -73,7 +79,7 @@ function loadScript() {
       if (context.__duringFetch) {
         context.__duringFetch(url, options);
       }
-      const stream = new TextEncoder().encode('data: {"text":"Summary"}\n\ndata: [DONE]\n\n');
+      const stream = new TextEncoder().encode('data: {"text":"Summary"}\n\ndata: {"saved":true,"revision":"revision-1"}\n\ndata: [DONE]\n\n');
       let read = false;
       return {
         ok: true,
@@ -94,6 +100,7 @@ function loadScript() {
     },
     document: {
       readyState: 'loading',
+      querySelectorAll() { return []; },
       addEventListener(name, callback) {
         context.__documentListeners[name] = callback;
       },
@@ -119,10 +126,11 @@ test('summary click resolves the outer summary wrapper when button is inside hea
     request: '/summary',
   }));
   const content = wrapper.appendChild(createElement('oai-summary-content'));
+  const status = wrapper.appendChild(createElement('oai-summary-status'));
   let sawLoadingBeforeBackendResponse = false;
 
   context.__duringFetch = (url, options) => {
-    assert.equal(content.innerHTML, 'Loading...');
+    assert.equal(status.textContent, 'Loading...');
     assert.equal(button.disabled, true);
     assert.equal(wrapper.classList.contains('oai-loading'), true);
     assert.equal(url, '/summary');
@@ -134,7 +142,7 @@ test('summary click resolves the outer summary wrapper when button is inside hea
   await context.summarizeButtonClick(button);
 
   assert.equal(sawLoadingBeforeBackendResponse, true);
-  assert.equal(content.innerHTML, '<p>Summary</p>');
+  assert.equal(content.innerHTML, '<p>Summary</p>\n');
   assert.equal(button.disabled, false);
 });
 
@@ -284,4 +292,137 @@ test('connection test shows loading and server errors for a dynamically inserted
   assert.equal(status.textContent, 'The server could not connect to the API.');
   assert.equal(button.disabled, false);
   assert.equal(button.textContent, 'Test connection');
+});
+
+function summaryComponent(dataset = {}) {
+  const article = createElement('flux');
+  const wrapper = article.appendChild(createElement('oai-summary-wrap', dataset));
+  const button = wrapper.appendChild(createElement('oai-summary-btn', {
+    loadingText: 'Loading...', request: '/summary', regenerateText: 'Regenerate summary'
+  }));
+  const content = wrapper.appendChild(createElement('oai-summary-content'));
+  const status = wrapper.appendChild(createElement('oai-summary-status'));
+  return { article, wrapper, button, content, status };
+}
+
+test('real marked renderer escapes HTML and unsafe links while preserving ordinary markdown', () => {
+  const context = loadScript();
+  const html = context.renderSummaryMarkdown('**bold** <img src=x onerror=alert(1)> [bad](javascript:alert%281%29) [good](https://example.test/ "title")');
+  assert.match(html, /<strong>bold<\/strong>/);
+  assert.doesNotMatch(html, /<img|href="javascript:/);
+  assert.match(html, /&lt;img/);
+  assert.match(html, /href="https:\/\/example.test\//);
+});
+
+test('automatic summaries run only on eligible article-open events, never on DOM initialization', async () => {
+  const context = loadScript();
+  let requests = 0;
+  let body;
+  context.__duringFetch = (_url, options) => { requests++; body = new URLSearchParams(options.body); };
+  context.__documentListeners.DOMContentLoaded();
+  assert.equal(requests, 0);
+  for (const dataset of [{ automatic: '0' }, { automatic: '1', saved: '1' }]) {
+    context.handleSummaryArticleOpen({ target: summaryComponent(dataset).article });
+  }
+  assert.equal(requests, 0);
+  const component = summaryComponent({ automatic: '1', saved: '0' });
+  context.handleSummaryArticleOpen({ target: component.article });
+  context.handleSummaryArticleOpen({ target: component.article });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(requests, 1);
+  assert.equal(body.get('automatic'), '1');
+  assert.equal(body.has('regenerate'), false);
+  assert.equal(component.wrapper.dataset.saved, '1');
+});
+
+test('manual regeneration includes revision and keeps old summary on HTTP failure', async () => {
+  const context = loadScript();
+  const { wrapper, button, content, status } = summaryComponent({ saved: '1', revision: 'old-revision' });
+  wrapper.oaiSavedSummary = '**Old**';
+  context.fetch = async (_url, options) => {
+    const body = new URLSearchParams(options.body);
+    assert.equal(body.get('regenerate'), '1');
+    assert.equal(body.get('revision'), 'old-revision');
+    assert.equal(body.has('automatic'), false);
+    return { ok: false, headers: { get: () => 'application/json' }, json: async () => ({ message: 'Upstream failed' }) };
+  };
+  await context.summarizeButtonClick(button);
+  assert.match(content.innerHTML, /<strong>Old<\/strong>/);
+  assert.equal(status.textContent, 'Upstream failed');
+  assert.equal(wrapper.dataset.revision, 'old-revision');
+  assert.equal(button.disabled, false);
+});
+
+test('failed automatic calls can retry on a later article open without looping', async () => {
+  const context = loadScript();
+  const { article, wrapper } = summaryComponent({ automatic: '1', saved: '0' });
+  let requests = 0;
+  context.fetch = async () => {
+    requests++;
+    return { ok: false, headers: { get: () => 'application/json' }, json: async () => ({ message: 'Busy' }) };
+  };
+  context.handleSummaryArticleOpen({ target: article });
+  context.handleSummaryArticleOpen({ target: article });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(requests, 1);
+  assert.equal(wrapper.oaiAutoAttempted, false);
+  context.handleSummaryArticleOpen({ target: article });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(requests, 2);
+});
+
+test('partial streamed text keeps the component busy until saving completes', async () => {
+  const context = loadScript();
+  const { article, wrapper, button } = summaryComponent({ automatic: '1', saved: '0' });
+  let upstream;
+  let requests = 0;
+  context.fetch = async () => {
+    requests++;
+    return { ok: true, headers: { get: () => 'text/event-stream' },
+      body: new ReadableStream({ start(controller) { upstream = controller; controller.enqueue(new TextEncoder().encode('data: {"text":"Partial"}\n\n')); } }) };
+  };
+  const pending = context.summarizeButtonClick(button);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(wrapper.classList.contains('oai-loading'), true);
+  context.handleSummaryArticleOpen({ target: article });
+  await context.summarizeButtonClick(button);
+  assert.equal(requests, 1);
+  upstream.enqueue(new TextEncoder().encode('data: {"saved":true,"revision":"new"}\n\ndata: [DONE]\n\n'));
+  upstream.close();
+  await pending;
+  assert.equal(wrapper.classList.contains('oai-loading'), false);
+});
+
+test('interrupted or unsaved streams never replace a previously saved summary', async () => {
+  for (const stream of ['data: {"text":"Partial"}\n\n', 'data: {"text":"Partial"}\n\ndata: [DONE]\n\n',
+    'data: {"text":"Partial"}\n\ndata: {"error":"Persistence failed"}\n\n']) {
+    const context = loadScript();
+    const { wrapper, button, content, status } = summaryComponent({ saved: '1', revision: 'old' });
+    wrapper.oaiSavedSummary = 'Old';
+    context.fetch = async () => ({
+      ok: true, headers: { get: () => 'text/event-stream' },
+      body: new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(stream)); controller.close(); } })
+    });
+    await context.summarizeButtonClick(button);
+    assert.equal(wrapper.oaiSavedSummary, 'Old');
+    assert.equal(wrapper.dataset.revision, 'old');
+    assert.match(content.innerHTML, /Old/);
+    assert.ok(status.textContent);
+    assert.equal(button.disabled, false);
+  }
+});
+
+test('SSE parser preserves split unicode chunks and accepts success only after saved confirmation', async () => {
+  const context = loadScript();
+  const { wrapper, button, content } = summaryComponent();
+  const data = new TextEncoder().encode('data: {"text":"你好"}\r\n\r\ndata: {"saved":true,"revision":"new"}\r\n\r\ndata: [DONE]\r\n\r\n');
+  context.fetch = async () => ({
+    ok: true, headers: { get: () => 'text/event-stream' },
+    body: new ReadableStream({ start(controller) { for (const byte of data) controller.enqueue(Uint8Array.of(byte)); controller.close(); } })
+  });
+  await context.summarizeButtonClick(button);
+  assert.equal(wrapper.oaiSavedSummary, '你好');
+  assert.equal(wrapper.dataset.revision, 'new');
+  assert.match(content.innerHTML, /你好/);
+  assert.equal(button.textContent, 'Regenerate summary');
 });

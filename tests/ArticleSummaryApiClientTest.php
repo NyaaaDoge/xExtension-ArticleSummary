@@ -134,6 +134,45 @@ final class ArticleSummaryApiClientTest extends TestCase
         ));
     }
 
+    public function testProviderCompletionMarkersAreDistinguishedFromPartialContent(): void
+    {
+        $client = new \ArticleSummaryApiClient();
+        $method = new \ReflectionMethod($client, 'consumeStreamLine');
+        foreach ([
+            ['openai', 'data: [DONE]', true],
+            ['openai', 'data: {"choices":[{"finish_reason":"stop"}]}', true],
+            ['openai', 'data: {"choices":[{"delta":{"content":"Partial"}}]}', false],
+            ['ollama', '{"response":"Last","done":true}', true],
+            ['ollama', '{"response":"Partial","done":false}', false],
+            ['gemini', 'data: {"candidates":[{"finishReason":"STOP"}]}', true],
+            ['gemini', 'data: {"candidates":[{"finishReason":"MAX_TOKENS"}]}', true],
+            ['gemini', 'data: {"candidates":[{"content":{"parts":[{"text":"Partial"}]}}]}', false],
+        ] as [$provider, $line, $expected]) {
+            $error = null;
+            $received = false;
+            $completed = false;
+            $arguments = [$provider, $line, static function (string $text): void {}, &$error, &$received, [], &$completed];
+            $method->invokeArgs($client, $arguments);
+            $this->assertSame($expected, $completed);
+            $this->assertNull($error);
+        }
+    }
+
+    public function testMalformedAndFilteredModelEventsAreErrors(): void
+    {
+        $client = new \ArticleSummaryApiClient();
+        $method = new \ReflectionMethod($client, 'consumeStreamLine');
+        foreach (['data: {broken', 'data: {"choices":[{"finish_reason":"content_filter"}]}'] as $line) {
+            $error = null;
+            $received = false;
+            $completed = false;
+            $arguments = ['openai', $line, static function (string $text): void {}, &$error, &$received, [], &$completed];
+            $method->invokeArgs($client, $arguments);
+            $this->assertNotNull($error);
+            $this->assertFalse($completed);
+        }
+    }
+
     private function parseStreamText(string $provider, string $line): string
     {
         $client = new \ArticleSummaryApiClient();

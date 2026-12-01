@@ -11,6 +11,8 @@ return array(
         'default_prompt' => 'Please summarize the following article in English. Keep it concise but informative, highlighting the key points and main ideas.',
         'reading_speed' => 'Reading speed (characters per minute)',
         'reading_speed_help' => 'Used to estimate article reading time. Default: 400 characters per minute.',
+        'auto_daily_limit' => 'Daily automatic summary request limit',
+        'auto_daily_limit_help' => 'Default: 100 per account, shared by all feeds. Resets at midnight in your FreshRSS timezone. Failed API requests also count. Cached summaries and manual requests do not count. Enable automatic summaries separately in each feed’s settings.',
         'outbound_proxy' => 'Outbound proxy (FreshRSS server)',
         'proxy_type' => 'Proxy type',
         'proxy_direct' => 'Direct connection',
@@ -34,7 +36,8 @@ return array(
         'gemini' => 'Gemini'
     ),
     'button' => array(
-        'summarize' => 'AI Summary'
+        'summarize' => 'AI Summary',
+        'regenerate' => 'Regenerate summary'
     ),
     'meta' => array(
         'word_count' => 'About %s characters',
@@ -43,6 +46,22 @@ return array(
     'status' => array(
         'loading' => 'Loading...',
         'error' => 'Error',
-        'request_failed' => 'Request Failed'
+        'request_failed' => 'Request Failed',
+        'busy' => 'A summary request is already running. Please try again shortly.',
+        'daily_limit' => 'The daily automatic request limit has been reached. You can still generate a summary manually.',
+        'not_eligible' => 'This article no longer meets the feed’s automatic summary settings. You can generate a summary manually.',
+        'storage_failed' => 'The summary could not be saved. Any previously saved summary has been kept. Please try again.'
+    ),
+    'automation' => array(
+        'title' => 'AI article summaries',
+        'enabled' => 'Automatically summarize eligible articles when opened',
+        'minimum' => 'Minimum visible body characters',
+        'minimum_help' => '0 means no minimum. Spaces and HTML are excluded. Applies to old articles too. Saved summaries are reused until you manually regenerate them.',
+        'warning' => 'Warning: enabling this may consume substantial API usage and incur high costs. Each eligible article is sent to your configured AI provider when you open it without a saved summary. The account’s daily automatic request limit applies.',
+        'loading' => 'Loading AI summary settings…',
+        'load_failed' => 'Could not load AI summary settings; existing AI settings are unchanged. You can save other feed settings or reopen this panel to retry.',
+        'saving' => 'Saving AI summary settings…',
+        'save_failed' => 'Could not save AI summary settings. Please try again.',
+        'invalid' => 'Enter a non-negative whole number for the minimum character count.'
     )
 );

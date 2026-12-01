@@ -49,6 +49,10 @@ if (!is_int($oai_reading_speed) || $oai_reading_speed < 1) {
     <input type="number" name="oai_reading_speed" id="oai_reading_speed"
       min="1" step="1" value="<?php echo (int) $oai_reading_speed; ?>">
     <p><?php echo _t('ArticleSummary.config.reading_speed_help'); ?></p>
+    <label for="oai_auto_daily_limit"><?php echo _t('ArticleSummary.config.auto_daily_limit'); ?></label>
+    <input type="number" name="oai_auto_daily_limit" id="oai_auto_daily_limit" min="1" step="1"
+      value="<?php echo ArticleSummaryState::dailyLimit(FreshRSS_Context::$user_conf->oai_auto_daily_limit ?? null); ?>">
+    <p><?php echo _t('ArticleSummary.config.auto_daily_limit_help'); ?></p>
 
     <fieldset>
       <legend><?php echo _t('ArticleSummary.config.outbound_proxy'); ?></legend>

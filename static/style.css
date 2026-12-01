@@ -105,9 +105,13 @@
 }
 
 /* Error state */
-.oai-error .oai-summary-content {
+.oai-error .oai-summary-status {
   color: #ef4444;
 }
+
+.oai-summary-status:empty { display: none; }
+.oai-summary-source { white-space: pre-wrap; overflow-wrap: anywhere; }
+.oai-feed-settings .group-controls > label { display: block; margin-bottom: 0.75em; }
 
 @keyframes spin {
   to { transform: rotate(360deg); }

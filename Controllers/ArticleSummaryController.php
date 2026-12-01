@@ -1,6 +1,8 @@
 <?php
 
 require_once __DIR__ . '/../lib/ArticleSummaryApiClient.php';
+require_once __DIR__ . '/../lib/ArticleSummaryStore.php';
+require_once __DIR__ . '/../lib/ArticleSummaryState.php';
 
 /**
  * Article Summary Controller
@@ -13,6 +15,7 @@ final class FreshExtension_ArticleSummary_Controller extends Minz_ActionControll
    */
   public function summarizeAction(): void {
     $this->discardLayoutOutput();
+    if (!$this->requireAccess()) return;
     if (!Minz_Request::isPost()) {
       $this->sendJsonError('POST is required.', 405);
       return;
@@ -21,6 +24,54 @@ final class FreshExtension_ArticleSummary_Controller extends Minz_ActionControll
       $this->sendJsonError('The request token is invalid. Reload FreshRSS and try again.', 403);
       return;
     }
+    $lock = null;
+    try {
+      $entryId = $this->requestString('id', '');
+      $entryDao = FreshRSS_Factory::createEntryDao();
+      $entry = $entryDao?->searchById($entryId);
+      if ($entry === null) {
+        $this->sendJsonError('Article not found.', 404);
+        return;
+      }
+      $automatic = $this->requestString('automatic', '') === '1';
+      $regenerate = !$automatic && $this->requestString('regenerate', '') === '1';
+      $cached = $entry->attributeString(ArticleSummaryStore::SUMMARY) ?? '';
+      if ($cached !== '' && !$regenerate) {
+        $this->sendCachedSummary($cached);
+        return;
+      }
+      $lock = ArticleSummaryState::lockArticle($entryId);
+      // Another tab may have saved a summary between our first lookup and acquiring the lock.
+      $entry = $entryDao?->searchById($entryId);
+      if ($entry === null) {
+        $this->sendJsonError('Article not found.', 404);
+        return;
+      }
+      $cached = $entry->attributeString(ArticleSummaryStore::SUMMARY) ?? '';
+      if ($cached !== '' && (!$regenerate || $this->requestString('revision', '') !== hash('sha256', $cached))) {
+        $this->sendCachedSummary($cached);
+        return;
+      }
+      if ($automatic) {
+        $settings = ArticleSummaryState::feedSettings($entry->feed());
+        if (!$settings['enabled'] || ArticleSummaryExtension::countVisibleCharacters($entry->content()) < $settings['min_characters']) {
+          $this->sendJsonError(_t('ArticleSummary.status.not_eligible'), 409);
+          return;
+        }
+      }
+      $this->generateSummary($entry, $automatic);
+    } catch (RuntimeException $error) {
+      $busy = $error->getCode() === 409;
+      $this->sendJsonError($busy ? $error->getMessage() : _t('ArticleSummary.status.storage_failed'), $busy ? 409 : 500);
+    } catch (Throwable $error) {
+      $this->sendJsonError(_t('ArticleSummary.status.storage_failed'), 500);
+    } finally {
+      ArticleSummaryState::release($lock);
+    }
+  }
+
+  private function generateSummary(FreshRSS_Entry $entry, bool $automatic): void
+  {
     $config = $this->storedConfiguration();
     $systemPrompt = (string) ($config['prompt'] ?? '');
     if (trim((string) ($config['url'] ?? '')) === '' || trim((string) ($config['model'] ?? '')) === '' || trim($systemPrompt) === '') {
@@ -29,18 +80,6 @@ final class FreshExtension_ArticleSummary_Controller extends Minz_ActionControll
     }
     if (($config['provider'] ?? 'openai') !== 'ollama' && trim((string) ($config['api_key'] ?? '')) === '') {
       $this->sendJsonError('Enter an API key in the extension settings.', 400);
-      return;
-    }
-
-    $entryId = Minz_Request::param('id');
-    if (!is_string($entryId) && !is_int($entryId)) {
-      $this->sendJsonError('Article not found.', 404);
-      return;
-    }
-    $entryDao = FreshRSS_Factory::createEntryDao();
-    $entry = $entryDao === null ? null : $entryDao->searchById((string) $entryId);
-    if ($entry === null) {
-      $this->sendJsonError('Article not found.', 404);
       return;
     }
 
@@ -59,25 +98,92 @@ final class FreshExtension_ArticleSummary_Controller extends Minz_ActionControll
       return;
     }
 
+    $store = new ArticleSummaryStore();
+    $summary = '';
     $this->startEventStream();
-    $result = (new ArticleSummaryApiClient())->streamSummary(
-      $config,
-      $systemPrompt,
-      $userPrompt,
-      function (string $text): void {
-        $this->writeStreamEvent(['text' => $text]);
+    try {
+      $result = (new ArticleSummaryApiClient())->streamSummary(
+        $config,
+        $systemPrompt,
+        $userPrompt,
+        function (string $text) use (&$summary): void {
+          $summary .= $text;
+          $this->writeStreamEvent(['text' => $text]);
+        },
+        $automatic ? static function (): void {
+          ArticleSummaryState::reserveAutomaticCall(
+            ArticleSummaryState::userPath('usage.json'),
+            ArticleSummaryState::dailyLimit(FreshRSS_Context::$user_conf->oai_auto_daily_limit ?? null),
+            ArticleSummaryState::day(FreshRSS_Context::$user_conf->timezone ?? null)
+          );
+        } : null
+      );
+      if (!$result['success']) {
+        $this->writeStreamEvent(['error' => $result['message'] ?? 'The API request failed.']);
+      } elseif (trim($summary) === '' || !$store->saveSummary($entry->id(), $summary)) {
+        $this->writeStreamEvent(['error' => _t('ArticleSummary.status.storage_failed')]);
+      } else {
+        $this->writeStreamEvent(['saved' => true, 'revision' => hash('sha256', $summary)]);
       }
-    );
-    if (!$result['success']) {
-      $this->writeStreamEvent(['error' => $result['message'] ?? 'The API request failed.']);
+    } catch (Throwable $error) {
+      $this->writeStreamEvent(['error' => _t('ArticleSummary.status.storage_failed')]);
     }
     $this->writeStreamEvent('[DONE]');
+  }
+
+  private function sendCachedSummary(string $summary): void
+  {
+    $this->startEventStream();
+    $this->writeStreamEvent(['text' => $summary]);
+    $this->writeStreamEvent(['saved' => true, 'revision' => hash('sha256', $summary)]);
+    $this->writeStreamEvent('[DONE]');
+  }
+
+  /** Read/save only this extension's feed attributes; native feed settings are never replaced. */
+  public function feedSettingsAction(): void
+  {
+    $this->discardLayoutOutput();
+    if (!$this->requireAccess()) return;
+    if (!in_array($_SERVER['REQUEST_METHOD'] ?? 'GET', ['GET', 'POST'], true)) {
+      $this->sendJsonError('GET or POST is required.', 405);
+      return;
+    }
+    if (Minz_Request::isPost() && !$this->hasValidCsrfToken()) {
+      $this->sendJsonError('The request token is invalid. Reload FreshRSS and try again.', 403);
+      return;
+    }
+    $id = filter_var($this->requestString('id', ''), FILTER_VALIDATE_INT);
+    $feed = is_int($id) && $id > 0 ? FreshRSS_Factory::createFeedDao()?->searchById($id) : null;
+    if ($feed === null) {
+      $this->sendJsonError('Feed not found.', 404);
+      return;
+    }
+    $settings = ArticleSummaryState::feedSettings($feed);
+    if (Minz_Request::isPost()) {
+      $minimum = filter_var($this->requestString('min_characters', ''), FILTER_VALIDATE_INT);
+      if (!is_int($minimum) || $minimum < 0 || !in_array($this->requestString('enabled', ''), ['0', '1'], true)) {
+        $this->sendJsonError(_t('ArticleSummary.automation.invalid'), 400);
+        return;
+      }
+      $settings = ['enabled' => $this->requestString('enabled', '') === '1', 'min_characters' => $minimum];
+      try {
+        if (!(new ArticleSummaryStore())->saveFeedSettings($id, $settings)) {
+          $this->sendJsonError(_t('ArticleSummary.automation.save_failed'), 500);
+          return;
+        }
+      } catch (Throwable $error) {
+        $this->sendJsonError(_t('ArticleSummary.automation.save_failed'), 500);
+        return;
+      }
+    }
+    $this->sendJson(['success' => true, 'settings' => $settings], 200);
   }
 
   /** Test a provider connection using the current settings form without saving them. */
   public function testConnectionAction(): void
   {
     $this->discardLayoutOutput();
+    if (!$this->requireAccess()) return;
     if (!Minz_Request::isPost()) {
       $this->sendJsonError('POST is required.', 405);
       return;
@@ -90,6 +196,13 @@ final class FreshExtension_ArticleSummary_Controller extends Minz_ActionControll
     $result = (new ArticleSummaryApiClient())->testConnection($config);
     $status = $result['success'] ? 200 : 400;
     $this->sendJson($result, $status);
+  }
+
+  private function requireAccess(): bool
+  {
+    if (FreshRSS_Auth::hasAccess()) return true;
+    $this->sendJsonError('Authentication is required.', 403);
+    return false;
   }
 
   private function storedConfiguration(): array
@@ -148,7 +261,7 @@ final class FreshExtension_ArticleSummary_Controller extends Minz_ActionControll
   private function discardLayoutOutput(): void
   {
     ob_start();
-    $this->view->_layout(false);
+    $this->view->_layout(null);
     ob_end_clean();
   }
 
@@ -161,6 +274,7 @@ final class FreshExtension_ArticleSummary_Controller extends Minz_ActionControll
   {
     http_response_code($status);
     header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store');
     echo json_encode($response, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
   }
 

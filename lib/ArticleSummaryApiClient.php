@@ -203,7 +203,7 @@ final class ArticleSummaryApiClient
    *
    * @return array{success: bool, message?: string}
    */
-  public function streamSummary(array $config, string $systemPrompt, string $userPrompt, callable $onText): array
+  public function streamSummary(array $config, string $systemPrompt, string $userPrompt, callable $onText, ?callable $beforeRequest = null): array
   {
     if (!function_exists('curl_init')) {
       return ['success' => false, 'message' => 'PHP cURL is required for server-side API requests.'];
@@ -217,6 +217,7 @@ final class ArticleSummaryApiClient
       $streamError = null;
       $httpStatus = 0;
       $receivedText = false;
+      $completed = false;
       $handle = curl_init($request['url']);
       if ($handle === false) {
         return ['success' => false, 'message' => 'Could not initialize the API connection.'];
@@ -234,6 +235,7 @@ final class ArticleSummaryApiClient
         &$streamError,
         &$httpStatus,
         &$receivedText,
+        &$completed,
         $request,
         $config,
         $onText
@@ -250,19 +252,20 @@ final class ArticleSummaryApiClient
         while (($newline = strpos($buffer, "\n")) !== false) {
           $line = trim(substr($buffer, 0, $newline));
           $buffer = substr($buffer, $newline + 1);
-          $this->consumeStreamLine($request['provider'], $line, $onText, $streamError, $receivedText, $config);
+          $this->consumeStreamLine($request['provider'], $line, $onText, $streamError, $receivedText, $config, $completed);
         }
         return strlen($chunk);
       };
 
       curl_setopt_array($handle, $options);
+      if ($beforeRequest !== null) $beforeRequest();
       $result = curl_exec($handle);
       $curlError = curl_error($handle);
       $status = (int) curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
       curl_close($handle);
 
       if ($buffer !== '') {
-        $this->consumeStreamLine($request['provider'], trim($buffer), $onText, $streamError, $receivedText, $config);
+        $this->consumeStreamLine($request['provider'], trim($buffer), $onText, $streamError, $receivedText, $config, $completed);
       }
       if ($status < 200 || $status >= 300) {
         return ['success' => false, 'message' => $this->httpErrorMessage($status, $errorBody, $config)];
@@ -275,6 +278,9 @@ final class ArticleSummaryApiClient
       }
       if (!$receivedText) {
         return ['success' => false, 'message' => 'The API returned no generated text.'];
+      }
+      if (!$completed) {
+        return ['success' => false, 'message' => 'The API summary stream ended before completion.'];
       }
 
       return ['success' => true];
@@ -335,9 +341,14 @@ final class ArticleSummaryApiClient
     callable $onText,
     ?string &$streamError,
     bool &$receivedText,
-    array $config
+    array $config,
+    ?bool &$completed = null
   ): void {
-    if ($line === '' || $line === 'data: [DONE]') {
+    if ($line === 'data: [DONE]') {
+      $completed = true;
+      return;
+    }
+    if ($line === '') {
       return;
     }
 
@@ -353,12 +364,22 @@ final class ArticleSummaryApiClient
 
     $event = json_decode($line, true);
     if (!is_array($event)) {
+      $streamError = 'The API returned an invalid summary event.';
       return;
     }
     $error = $this->providerError($event);
     if ($error !== null) {
       $streamError = $this->sanitize($error, $config);
       return;
+    }
+    if ($provider === 'openai' && ($event['choices'][0]['finish_reason'] ?? '') === 'content_filter') {
+      $streamError = 'The API blocked the summary before completion.';
+      return;
+    }
+    if (($provider === 'openai' && !empty($event['choices'][0]['finish_reason']))
+      || ($provider === 'ollama' && ($event['done'] ?? false) === true)
+      || ($provider === 'gemini' && in_array($event['candidates'][0]['finishReason'] ?? '', ['STOP', 'MAX_TOKENS'], true))) {
+      $completed = true;
     }
 
     $text = '';

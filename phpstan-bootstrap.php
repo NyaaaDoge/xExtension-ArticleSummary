@@ -22,11 +22,19 @@ if (!defined('XML_TEXT_NODE')) {
 if (!class_exists('FreshRSS_Context')) {
     class FreshRSS_Context {
         public static $user_conf;
+        public static array $feedList = [];
+        public static function feeds(): array { return self::$feedList; }
     }
 }
 
 if (!class_exists('FreshRSS_Entry')) {
     class FreshRSS_Entry {
+        private array $testAttributes = [];
+        public function attributeString(string $name): ?string { return $this->testAttributes[$name] ?? null; }
+        public function _attribute(string $name, mixed $value): void { $this->testAttributes[$name] = $value; }
+        public function feedId(): int { return 1; }
+        public function guid(): string { return 'guid'; }
+        public function feed(): ?FreshRSS_Feed { return FreshRSS_Context::$feedList[$this->feedId()] ?? null; }
         public function id(): string {
             return '';
         }
@@ -46,9 +54,35 @@ if (!class_exists('FreshRSS_Entry')) {
 
 if (!class_exists('FreshRSS_Factory')) {
     class FreshRSS_Factory {
+        public static mixed $entryDao = null;
+        public static mixed $feedDao = null;
         public static function createEntryDao() {
-            return null;
+            return self::$entryDao;
         }
+        public static function createFeedDao() { return self::$feedDao; }
+    }
+}
+
+if (!class_exists('FreshRSS_Feed')) {
+    class FreshRSS_Feed {
+        public array $testAttributes = [];
+        public function attributeArray(string $name): ?array { return $this->testAttributes[$name] ?? null; }
+    }
+}
+
+if (!class_exists('Minz_ModelPdo')) {
+    class Minz_ModelPdo {
+        public static ?PDO $testPdo = null;
+        protected PDO $pdo;
+        public function __construct(?PDO $pdo = null) {
+            $this->pdo = $pdo ?? self::$testPdo;
+        }
+    }
+}
+
+if (!class_exists('Minz_User')) {
+    class Minz_User {
+        public static function name(): ?string { return 'test-user'; }
     }
 }
 
@@ -82,7 +116,7 @@ if (!class_exists('Minz_ActionController')) {
         public $view;
         
         public function __construct() {
-            $this->view = new stdClass();
+            $this->view = new Minz_View();
         }
     }
 }
@@ -104,8 +138,11 @@ if (!class_exists('Minz_Request')) {
 
 if (!class_exists('FreshRSS_Auth')) {
     class FreshRSS_Auth {
+        public static string $testToken = '';
+        public static bool $testAccess = true;
+        public static function hasAccess(): bool { return self::$testAccess; }
         public static function csrfToken(): string {
-            return '';
+            return self::$testToken;
         }
     }
 }
@@ -122,6 +159,7 @@ if (!class_exists('Minz_Url')) {
 
 if (!class_exists('Minz_View')) {
     class Minz_View {
+        public function _layout(?string $layout): void {}
         public static function appendStyle(string $url): void {
         }
         

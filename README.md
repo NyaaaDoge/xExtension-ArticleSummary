@@ -11,6 +11,8 @@ This extension for FreshRSS allows users to generate summaries of articles using
 - **Summarize Button**: Adds a "summarize" button to each article, allowing users to generate a summary with a single click.
 - **Markdown Support**: Converts HTML content to Markdown before sending it to the API, ensuring compatibility with various language models.
 - **Streaming Response**: Processes and displays summarization results in real-time as they are received from the API.
+- **Persistent summaries**: Store one Markdown summary with each article in the existing FreshRSS database. Reopening reuses it, and deleting the article deletes its summary.
+- **Per-feed automation**: Optionally summarize eligible articles when opened, with a minimum visible character count and an account-wide daily automatic request limit.
 - **Automatic API Version Handling**: Automatically adds the appropriate API version path (e.g., `/v1` for OpenAI or `/v1beta` for Gemini) to the base URL if missing.
 - **Enhanced Error Handling**: Provides detailed error messages in case of API errors or incomplete configurations.
 - **Content Security Policy**: Configured to allow API requests to external endpoints.
@@ -32,20 +34,35 @@ To configure the extension, follow these steps:
 3. **Model Name**: Specify the model name you wish to use for summarization (e.g., `gpt-3.5-turbo`).
 4. **Prompt**: Add a prompt that will be included before the article content when sending the request to the API.
 5. **Reading speed**: Set the estimated reading speed in visible characters per minute. The default is 400.
+6. **Daily automatic request limit**: Default: 100 per account, shared by all feeds, resetting at midnight in your FreshRSS timezone. Failed upstream requests count; cached summaries and manual requests do not.
 
 ## Usage
 
-AI requests are sent from the FreshRSS server, which streams generated text back to the browser. The API key is not sent to the browser. PHP cURL must be enabled on the FreshRSS server. The extension can connect directly or through HTTP, HTTPS, SOCKS5, and SOCKS5H proxies. The connection test sends a short generation request using the current form values without saving them and may incur a small API charge.
+AI requests are sent from the FreshRSS server, which streams generated text back to the browser. The API key is not sent to the browser. Generating summaries, changing automatic settings and testing connections require login. PHP cURL must be enabled on the FreshRSS server. The extension can connect directly or through HTTP, HTTPS, SOCKS5, and SOCKS5H proxies. The connection test sends a short generation request using the current form values without saving them and may incur a small API charge.
 
 Once configured, the extension will automatically add a "summarize" button to each article. Clicking this button will:
 
 1. Send the article content to the configured API.
 2. Display the generated summary below the button.
 
+Successful summaries persist across refreshes and article updates. Changing the model, prompt or article content does not automatically invalidate a summary. Use **Regenerate summary** to replace it; failed or incomplete generations keep the previous result. Summaries have no separate expiration period and are deleted with their articles.
+
+### Per-feed automatic summaries
+
+Open a feed’s settings in the full page or slider and enable **Automatically summarize eligible articles when opened** under **AI article summaries**. Set the minimum visible body character count and save. `0` means no minimum; whitespace and HTML tags are excluded. Automation is off by default and also applies to old articles.
+
+Only opening an eligible article without a saved summary triggers a request. Loading a list, refreshing feeds and scheduled background updates do not generate summaries. Server-side checks enforce the conditions and daily limit and prevent concurrent generation of the same article. Failed automatic requests can be retried by opening the article again or manually. Manual summaries remain available after automatic requests reach the limit.
+
+**Enabling automation may consume substantial API usage and incur high costs. Eligible article content is sent to your configured AI provider.**
+
+This feature targets FreshRSS 1.31.0 and adds no tables, external database, queue or runtime dependency. Summaries use native article attributes. On SQLite, two small preservation triggers prevent native updates with stale attributes from overwriting the latest summary or automatic settings. These triggers remain when the extension is disabled; they do not prevent deleting articles. This concurrent native-update protection targets SQLite.
+
+A small date/count file and one reusable lock guard live in the existing user data directory. Each running request has its own article lock file, removed on completion; leftovers from interrupted processes are cleaned up on the next request. Keeping counters separate from configuration avoids overwriting settings during concurrent requests; normal user-data backups include this state.
+
 ## Dependencies
 
-- **Axios**: Used for making HTTP requests from the browser.
-- **Marked**: Converts Markdown content to HTML for display.
+- **PHP cURL**: Makes model API requests from the FreshRSS server.
+- **Marked (bundled)**: Displays Markdown with raw model HTML and unsafe link schemes disabled.
 
 ## Development
 
@@ -65,7 +82,15 @@ composer phpstan
 
 # Run both tests and static analysis
 composer ci
+
+# JavaScript, local HTTP/SQLite integration and browser regressions (requires Node.js and PHP pdo_sqlite)
+node --test tests/*.test.js
+
+# Optional native FreshRSS 1.31.0 PDO/prefix/attributes compatibility check
+php tests/native-store-smoke.php /path/to/FreshRSS
 ```
+
+Browser checks use a local Edge/Chromium executable, or `ARTICLE_SUMMARY_BROWSER` if set; they skip when none is available. Tests use a local mock provider and do not call or charge a real AI service.
 
 ### Code Quality
 

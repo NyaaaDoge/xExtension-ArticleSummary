@@ -28,13 +28,16 @@ return array(
         'default_prompt' => '請用中文繁體總結以下文章。保持簡潔但資訊豐富，突出關鍵點和主要思想。',
         'reading_speed' => '閱讀速度（字元/分鐘）',
         'reading_speed_help' => '用於估算文章閱讀時間。預設：400 字元/分鐘。',
+        'auto_daily_limit' => '每日自動總結請求上限',
+        'auto_daily_limit_help' => '預設每個帳號每天 100 次，所有訂閱源共用，依 FreshRSS 時區於午夜重設。已送出的失敗請求也計入；讀取已有總結和手動請求不計入。請在各訂閱源設定中單獨開啟自動總結。',
         'save' => '儲存',
         'openai' => 'OpenAI',
         'ollama' => 'Ollama',
         'gemini' => 'Gemini'
     ),
     'button' => array(
-        'summarize' => 'AI總結'
+        'summarize' => 'AI總結',
+        'regenerate' => '重新產生總結'
     ),
     'meta' => array(
         'word_count' => '全文約 %s 字',
@@ -43,6 +46,22 @@ return array(
     'status' => array(
         'loading' => '載入中...',
         'error' => '錯誤',
-        'request_failed' => '請求失敗'
+        'request_failed' => '請求失敗',
+        'busy' => '已有總結請求正在產生，請稍後重試。',
+        'daily_limit' => '已達到每日自動總結請求上限，仍可點擊按鈕手動產生總結。',
+        'not_eligible' => '此文章已不符合該訂閱源的自動總結條件，仍可手動產生總結。',
+        'storage_failed' => '總結無法儲存，先前已儲存的總結會繼續保留，請重試。'
+    ),
+    'automation' => array(
+        'title' => 'AI 文章總結',
+        'enabled' => '開啟符合條件的文章時自動產生 AI 總結',
+        'minimum' => '正文最少可見字元數',
+        'minimum_help' => '0 表示不限制最低長度，不計算空白和 HTML 標籤。歷史文章同樣適用；已有總結會持續重用，直到手動重新產生。',
+        'warning' => '用量警告：開啟後可能大量消耗 API 用量並產生高額費用。開啟符合條件且沒有已儲存總結的文章時，正文會傳送給已設定的 AI 服務商，並受到帳號每日自動請求上限限制。',
+        'loading' => '正在載入 AI 總結設定…',
+        'load_failed' => 'AI 總結設定載入失敗，已儲存的 AI 設定不會改變。仍可儲存其他訂閱源設定，或重新開啟面板重試。',
+        'saving' => '正在儲存 AI 總結設定…',
+        'save_failed' => 'AI 總結設定儲存失敗，請重試。',
+        'invalid' => '最少字元數必須是大於或等於 0 的整數。'
     )
 );

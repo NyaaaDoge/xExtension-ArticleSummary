@@ -72,6 +72,8 @@ class ArticleSummaryExtensionTest extends TestCase
     {
         parent::setUp();
         \FreshRSS_Context::$user_conf = null;
+        \FreshRSS_Context::$feedList = [];
+        \FreshRSS_Factory::$entryDao = null;
         \Minz_Request::$params = [];
         \Minz_Request::$post = false;
     }
@@ -290,5 +292,62 @@ class ArticleSummaryExtensionTest extends TestCase
         $translations = require __DIR__ . '/../i18n/zh-CN/ArticleSummary.php';
 
         $this->assertSame('AI总结', $translations['button']['summarize']);
+    }
+
+    public function testSavedSummaryIsEmbeddedAsEscapedMarkdownWithRegenerationRevision(): void
+    {
+        $entry = new TestArticleSummaryEntry('1', '<p>Article</p>');
+        $summary = '**Saved** </pre><script>alert(1)</script>';
+        $entry->_attribute(\ArticleSummaryStore::SUMMARY, $summary);
+        $html = (new \ArticleSummaryExtension())->addSummaryButton($entry)->content();
+        $this->assertStringContainsString('data-saved="1"', $html);
+        $this->assertStringContainsString('data-revision="' . hash('sha256', $summary) . '"', $html);
+        $this->assertStringContainsString('&lt;/pre&gt;&lt;script&gt;', $html);
+        $this->assertStringNotContainsString('<script>', $html);
+        $this->assertStringEndsWith('<p>Article</p>', $html);
+    }
+
+    public function testAutomaticEligibilityUsesVisibleCharacterThreshold(): void
+    {
+        $feed = new \FreshRSS_Feed();
+        $feed->testAttributes[\ArticleSummaryStore::AUTOMATION] = ['enabled' => true, 'min_characters' => 3];
+        \FreshRSS_Context::$feedList = [1 => $feed];
+        $extension = new \ArticleSummaryExtension();
+        $this->assertStringContainsString('data-automatic="0"', $extension->addSummaryButton(new TestArticleSummaryEntry('1', '<p>字 字</p>'))->content());
+        $this->assertStringContainsString('data-automatic="1"', $extension->addSummaryButton(new TestArticleSummaryEntry('2', '<p>字&nbsp;字 字</p><script>not counted</script>'))->content());
+    }
+
+    public function testRssOutputIsUnchanged(): void
+    {
+        \Minz_Request::$params = ['a' => 'rss'];
+        $entry = new TestArticleSummaryEntry('1', '<p>RSS content</p>');
+        $entry->_attribute(\ArticleSummaryStore::SUMMARY, 'Private summary');
+        $this->assertSame('<p>RSS content</p>', (new \ArticleSummaryExtension())->addSummaryButton($entry)->content());
+    }
+
+    public function testFeedUpdatesRetainSavedSummaryAndOtherIncomingAttributes(): void
+    {
+        $old = new TestArticleSummaryEntry('1', 'Old content');
+        $old->_attribute(\ArticleSummaryStore::SUMMARY, 'Saved');
+        \FreshRSS_Factory::$entryDao = new class($old) {
+            public function __construct(private \FreshRSS_Entry $entry) {}
+            public function searchByGuid(int $feed, string $guid): \FreshRSS_Entry { return $this->entry; }
+        };
+        $updated = new TestArticleSummaryEntry('1', 'Changed content');
+        $updated->_attribute('other', 'new value');
+        $result = (new \ArticleSummaryExtension())->preserveSummary($updated);
+        $this->assertSame('Changed content', $result->content());
+        $this->assertSame('Saved', $result->attributeString(\ArticleSummaryStore::SUMMARY));
+        $this->assertSame('new value', $result->attributeString('other'));
+    }
+
+    public function testDailyLimitConfigurationIsSaved(): void
+    {
+        $config = new TestArticleSummaryUserConf();
+        \FreshRSS_Context::$user_conf = $config;
+        \Minz_Request::$post = true;
+        \Minz_Request::$params = ['oai_auto_daily_limit' => '12'];
+        (new \ArticleSummaryExtension())->handleConfigureAction();
+        $this->assertSame(12, $config->oai_auto_daily_limit);
     }
 }
